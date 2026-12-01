@@ -1,4 +1,6 @@
 analysis/apk/
 analysis/work/
-docs/
-AGENTS.md
+docs/*
+!docs/*.md
+!docs/todo.txt
+!docs/tools/

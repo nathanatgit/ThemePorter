@@ -1,0 +1,5 @@
+1. take a look at how coloros implement notification/control center backgroud and widge panel background in reference. i think the feel of nebulaos current glass tweak is not as polished as coloros. maybe i need a background blur intensity / accent color/color intensity setting for notification/control center and widget board individually?
+2. music widge glitch is not fixed.
+3. there are clock viarent in launcher widget and not all widget have transparent backgroud.
+4. add a restart button for all scoped packages.
+5. now the phone is disconnected, after your compile, pop up release folder.
