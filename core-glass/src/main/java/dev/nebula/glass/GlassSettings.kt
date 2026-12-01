@@ -19,6 +19,7 @@ enum class Surface(
     val originalCorner: String,
     val defaultEnabled: Boolean = true,
 ) {
+    APP_ICONS("appIcons", "App icons", "Home screen", true, "Nubia's icon", defaultEnabled = false),
     FOLDER("folder", "Folder tiles", "Home screen", true, "16 dp"),
     POPUP("popup", "Long-press menu", "Home screen", true, "Nubia's shape"),
     DOCK("dock", "Dock panel", "Home screen", true, "30 dp", defaultEnabled = false),
@@ -52,7 +53,7 @@ enum class Surface(
     companion object {
         /** Surfaces that can have their own separated look and UI scope. */
         val PANELS by lazy {
-            listOf(FOLDER, HOME_WIDGET, DOCK, NOTIFICATION, CONTROL_CENTER, LOCK_WIDGET, WIDGET_BOARD)
+            listOf(APP_ICONS, FOLDER, HOME_WIDGET, DOCK, NOTIFICATION, CONTROL_CENTER, LOCK_WIDGET, WIDGET_BOARD)
         }
     }
 }
@@ -382,6 +383,9 @@ data class LockLayout(
  * [PILL] rounds to half the shorter side.
  */
 data class Shapes(
+    val iconCorner: Int = GlassStyle.ORIGINAL,
+    /** Featherweight icon backing uses Canvas [GlassSkin] instead of AGSL [LensGlass] (zero extra RenderNodes). */
+    val iconSkinOnly: Boolean = false,
     val folderCorner: Int = GlassStyle.ORIGINAL,
     val tileCorner: Int = GlassStyle.ORIGINAL,
     val dockWidth: Int = 100,
@@ -405,6 +409,7 @@ data class Shapes(
     val folderHeight: Int = GlassStyle.ORIGINAL,
 ) {
     fun corner(s: Surface): Int = when (s) {
+        Surface.APP_ICONS -> iconCorner
         Surface.FOLDER -> folderCorner
         Surface.CONTROL_CENTER -> tileCorner
         Surface.DOCK -> dockCorner
@@ -414,7 +419,9 @@ data class Shapes(
         else -> GlassStyle.ORIGINAL
     }
 
-    fun toJson(): JSONObject = JSONObject().put("folderCorner", folderCorner).put("tileCorner", tileCorner)
+    fun toJson(): JSONObject = JSONObject()
+        .put("iconCorner", iconCorner).put("iconSkinOnly", iconSkinOnly)
+        .put("folderCorner", folderCorner).put("tileCorner", tileCorner)
         .put("dockWidth", dockWidth).put("dockPad", dockPad).put("dockCorner", dockCorner)
         .put("cardCorner", cardCorner).put("headsUpCorner", headsUpCorner).put("lockCardCorner", lockCardCorner)
         .put("widgetWidth", widgetWidth).put("widgetHeight", widgetHeight).put("widgetCorner", widgetCorner)
@@ -438,6 +445,8 @@ data class Shapes(
         fun fromJson(o: JSONObject?): Shapes {
             o ?: return Shapes()
             return Shapes(
+                iconCorner = corner(o.optInt("iconCorner", -1)),
+                iconSkinOnly = o.optBoolean("iconSkinOnly", false),
                 folderCorner = corner(o.optInt("folderCorner", -1)),
                 tileCorner = corner(o.optInt("tileCorner", -1)),
                 dockWidth = o.optInt("dockWidth", 100).coerceIn(MIN_DOCK_WIDTH, 100),

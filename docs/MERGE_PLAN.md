@@ -1,6 +1,6 @@
 # Nebula Theme Studio — Combine & Architecture Plan
 
-- **Status:** Stage 2 (`P2-1`..`P4-1`) Complete — Executing Phase 5 & Phase 6 (`LauncherIcons` + Release & Device Validation)
+- **Status:** Code & Automated Verification Complete (`P0`–`P6`) — Installed on NX733J, Awaiting On-Device Visual Confirmation (`P4-2`, `P6-1`)
 - **Target Product:** **Nebula Theme Studio** (`applicationId = com.nathanhanapps.nebulathemestudio`)
 - **Source Baselines:**
 - **nebulaColorize (`v0.2.0`)**: local `master` / `remotes/themeporter/nebula-colorize` (`243a7d3`) — Xposed Liquid Glass module (`xposed-android/`, Kotlin package `dev.nebula.glass.*`)
@@ -56,17 +56,15 @@ Unify onto **Gradle 9.5 + AGP 9.x + Kotlin 2.3.20** (matching `themeporter/maste
 ### 1.3 Unified "Tonal Glass Studio" UI Architecture
 Replace the dual-UI split (Compose in Porter vs. imperative `SettingsActivity` views in Colorize) with **one consistent Jetpack Compose + Material 3 shell** (`StudioTheme` evolved from `PorterTheme`):
 - **Aesthetic:** Clean Material 3 Tonal Spot palette (`PorterTheme` neutral surfaces + blue-grey accent) with translucent/tonal surface cards, 6–24 dp corners, and subtle optional wallpaper tint accents—fast, legible, zero bloat.
-- **Top-level Navigation (3 Tabs):**
-  1. **Studio** (`StudioHomeScreen`) — Unified hub:
-     - Active **System Look Summary Card** (shows Xposed status: Active / Inactive rootless notice; current Glass Icon mode: Off / Baked `.zmtp` / Live Xposed Hook; paired wallpaper swatches).
-     - Quick-start theme import (**Installed icon pack**, **APK file**, **`.mtz` theme**).
-     - **Saved Tweaks & Paired Looks** gallery (`SavedProject` cards, now optionally carrying a paired `GlassConfig` snapshot).
-     - **Palette Sync Strip** (one-tap apply current theme/wallpaper palette into Liquid Glass presets).
-  2. **Theme & Icons** (`ThemeBuilderScreen`) — Porter's configure, icon shape gallery, **Glassify Icons** controls, blend modes, gradient wallpaper studio, manual icon replacement grid + batch tone curves, and `.zmtp` build/apply flow (`com.zte.beautify`).
-  3. **Liquid Glass** (`GlassStudioScreen` + `ApplyToSheet` / sub-tab) — Full Compose migration of `SettingsActivity.kt`:
-     - Top pinned **`PreviewStage` (`AndroidView`)** showing live AGSL hardware-accelerated glass over the user's wallpaper (extended with a 7th surface: **`APP_ICONS`**), plus **`InkPicker` (`AndroidView`)** modal for eyedropper sampling.
-     - Light / Dark preset switcher (`Copy from Light` / `Copy from Dark`), Scope selector (`All surfaces`, `App icons`, `Folders`, `Widgets`, `Dock`, `Notifications`, `Control centre`, `Lock screen`, `Widget board`), `Follow all surfaces` switch.
-     - Compose **3-Channel Colour Editor** (`Accent` / `Edge` / `Edge glow` + Hex + HSV sliders + System/Wallpaper/Eyedropper chips), **Blur / Glow / Glow direction (`Static` vs `Device tilt`) / Dim**, **Optics** (`Refraction`, `Dispersion`, `Vibrancy`, `Frost`), **Shapes** sliders, **Apply to** surface toggles, **Restart scoped packages** (root button with graceful error if non-root), **Export / Import JSON** (supports legacy `nebulaColorize` exports).
+- **Top-level Navigation (3 Tabs in `StudioApp.kt`):**
+  1. **Themes** (`PorterApp`) — Unified ThemePorter & Studio launcher/editor:
+     - Top Studio header (`Nebula Theme Studio`, Xposed/Rootless status pill, `Open Themes` shortcut), import hub (**Installed icon pack**, **APK**, **`.mtz`**), and **Saved Tweaks** gallery with Glassify/Paired badges + `Apply Glass` quick action.
+     - Inside **`ConfigureScreen`**, a clean **4-Tab Segmented Editor** (**Icons** · **Wallpaper** · **Apps** · **Export**): **Icons** consolidates the live icon preview strip, **Glassify Icons** mode (`OFF` / `BAKED_ZMTP` / `XPOSED_LIVE`), shape gallery, and optics/tint controls into one flow.
+  2. **Liquid Glass** (`GlassStudioScreen`) — Pure Compose look editor:
+     - Compact header (`All` back chip, Light/Dark quick-toggle pill, `Scope ▾` menu), hardware-accelerated AGSL **`PreviewStage` (`AndroidView`)** extended with 7th tile **`APP_ICONS`**, plus **`InkPicker` (`AndroidView`)** eyedropper modal.
+     - Consolidated per-surface card (`Follow all surfaces` + `Shapes` / Lock layout), **`Colour & tint`** 3-channel editor, **`Blur & lighting`**, and **`Lens optics`** + `Copy from Light/Dark` & `Reset look`.
+  3. **Apply & Sync** (`StudioApplySyncScreen`) — System hooks & palette hub:
+     - **System Hook & Quick Actions** (`Restart apps`, `Open Themes App`), **Wallpaper & Palette Sync** (`Sync Both` / `Glass` / `Icons`), **Enabled Surfaces** expandable toggles (incl. `App icons`), and **Backup & Restore** (`Export` / `Import` JSON).
 
 ### 1.4 Non-Root / Rootless Compatibility
 - When Vector/LSPosed is **inactive** (`SettingsStore.hooksCanRead == false`), **every Studio screen remains usable**:
@@ -154,11 +152,11 @@ Legend: `[ ]` Todo · `[~]` In Progress · `[x]` Done · `[!]` Blocked
 | `P3-2` | Extend `ProjectStore` (`SavedProject`) to persist paired `glassConfig`, `glassIconMode`, and `paletteSyncEnabled` + Studio UI wiring | **Tier 2** — Codex Medium | After `P3-1` & `P2-1` | `core-porter/src/main/.../storage/ProjectStore.kt`, `core-porter/src/test/...`, `app/.../PorterViewModel.kt` | `[x]` | 10 JUnit tests in `ProjectStoreTest` pass; paired apply & Studio wiring verified |
 | `P4-1` | Implement shared `GlassIconPlate` (`:core-glass`) & CPU `GlassPlateRenderer` + Mode A `.zmtp` baked Glassify pipeline in `FixedIconArt` / `ThemeBuilder` + unit tests | **Tier 1** — Claude Opus 4.6 (optics) + **Tier 2** Codex Medium (tests) | After `P1-4` | `core-glass/.../GlassIconPlate.kt`, `core-porter/.../render/`, `core-porter/.../build/ThemeBuilder.kt` | `[x]` | `GlassIconPlate` + `FixedIconArt` + `ThemeBuilder` verified across 64 passing unit tests + `assembleRelease` |
 | `P4-2` | Add Glassify Icons UI controls & live preview in Compose **Theme & Icons** tab + verify fixed-PNG alpha rendering on NX733J `com.zte.beautify` | **Tier 2** — Claude Sonnet 4.6 + Device | After `P4-1` & `P2-1` | `app/src/main/java/.../ui/porter/`, `core-porter/.../render/` | `[~]` | UI + engine complete; awaiting NX733J `com.zte.beautify` visual check |
-| `P5-1` | Extend `Surface.APP_ICONS` in `:core-glass` + `PreviewStage` 7th tile + `.zmtp` "Xposed Live Glass" foreground-only export option in `:core-porter` | **Tier 1** — Codex High / Opus 4.6 | After `P4-1` | `core-glass/GlassSettings.kt`, `core-glass/Looks.kt`, `app/.../Previews.kt`, `core-porter/...` | `[ ]` | `./gradlew testDebugUnitTest assembleDebug` |
-| `P5-2` | Implement `:xposed-hooks` `LauncherIcons.kt` (`BubbleTextView.onDraw` + `WallpaperBackdrop.sharedBlurred` `LensGlass` + zero-RenderNode `GlassSkin` toggle), register in `xposed_init`, drop trace hooks in release | **Tier 1** — Claude Opus 4.6 | After `P5-1` | `xposed-hooks/.../LauncherIcons.kt`, `app/src/main/assets/xposed_init` | `[ ]` | `./gradlew assembleRelease` + `apkanalyzer` verify |
-| `P6-1` | NX733J Device Validation: Vector scope enable, `logcat -b crash` clean, `FLICKER_PLAYBOOK.md` (`luma.sh` range < 0.2), `dumpsys gfxinfo` 24-icon scroll benchmark (`LensGlass` vs `GlassSkin` vs stock) | **Tier 1** — Coordinator + Device | After `P5-2` | `docs/HANDOFF.md` | `[ ]` | Restore `setprop log.tag S`; record exact `gfxinfo` p50/p99/jank |
-| `P6-2` | Rootless smoke test: disable module in Vector / fresh non-root profile, verify `.zmtp` Glassify build, `PreviewStage`, and `Restart apps` graceful fallback | **Tier 2** — Codex Medium + Device | After `P6-1` | `app/` | `[ ]` | Zero uncaught exceptions in `files/crash/` |
-| `P6-3` | Update `.github/workflows/release.yml` for unified APK output path, bump version (`v2.0.0-studio` or `v1.5.0`), final `docs/HANDOFF.md` sync | **Tier 3** — Codex Low / Haiku 4.5 | Final | `.github/workflows/release.yml`, `docs/HANDOFF.md`, `docs/MERGE_PLAN.md` | `[ ]` | `./gradlew testDebugUnitTest assembleRelease` |
+| `P5-1` | Extend `Surface.APP_ICONS` in `:core-glass` + `PreviewStage` 7th tile + `.zmtp` "Xposed Live Glass" foreground-only export option in `:core-porter` | **Tier 1** — Codex High / Opus 4.6 | After `P4-1` | `core-glass/GlassSettings.kt`, `core-glass/Looks.kt`, `app/.../Previews.kt`, `core-porter/...` | `[x]` | `Surface.APP_ICONS`, `IconPreview` (`PreviewStage` 7th tile), auto-enable on `XPOSED_LIVE`, 65/65 tests + `assembleDebug` pass |
+| `P5-2` | Implement `:xposed-hooks` `LauncherIcons.kt` (`BubbleTextView.onDraw` + `WallpaperBackdrop.sharedBlurred` `LensGlass` + zero-RenderNode `GlassSkin` toggle), register in `xposed_init`, drop trace hooks in release | **Tier 1** — Claude Opus 4.6 | After `P5-1` | `xposed-hooks/.../LauncherIcons.kt`, `app/src/main/assets/xposed_init` | `[x]` | `LauncherIcons.kt` registered in `xposed_init` (trace hooks removed); all 13 entry points kept in `app-release-unsigned.apk` via `apkanalyzer` |
+| `P6-1` | NX733J Device Validation: Vector scope enable, `logcat -b crash` clean, `FLICKER_PLAYBOOK.md` (`luma.sh` range < 0.2), `dumpsys gfxinfo` 24-icon scroll benchmark (`LensGlass` vs `GlassSkin` vs stock) | **Tier 1** — Coordinator + Device | After `P5-2` | `docs/HANDOFF.md` | `[~]` | Reorganized APK (`nebulaColorize` icon restored) installed & verified crash-free on NX733J `320146880841`; awaiting user Vector module tick + visual confirmation |
+| `P6-2` | Rootless smoke test: disable module in Vector / fresh non-root profile, verify `.zmtp` Glassify build, `PreviewStage`, and `Restart apps` graceful fallback | **Tier 2** — Codex Medium + Device | After `P6-1` | `app/` | `[x]` | Installed on NX733J without Vector enabled; `.MainActivity` & `SettingsActivity` alias launched (`502 ms`/`0 ms`), PID `15868` running, zero crashes in `logcat -b crash` & `files/crash/` |
+| `P6-3` | Update `.github/workflows/release.yml` for unified APK output path, bump version (`v2.0.0-studio` or `v1.5.0`), final `docs/HANDOFF.md` sync | **Tier 3** — Codex Low / Haiku 4.5 | Final | `.github/workflows/release.yml`, `docs/HANDOFF.md`, `docs/MERGE_PLAN.md` | `[x]` | `versionName = "2.0.0"`, `test-release.yml` & `release.yml` aligned, `testDebugUnitTest assembleDebug assembleRelease` passed (65 pass, 1 expected skip), `docs/HANDOFF.md` synced |
 
 ---
 

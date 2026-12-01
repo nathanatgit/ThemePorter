@@ -84,6 +84,7 @@ class PreviewStage(
         parts.clear()
         fun panel(s: Surface, showBadge: Boolean = false): View {
             val view: View = when (s) {
+                Surface.APP_ICONS -> IconPreview(context, { style(Surface.APP_ICONS) }, shapes, wallpaper, nightMode)
                 Surface.LOCK_WIDGET -> LockPreview(context, style, wallpaper, nightMode)
                 Surface.FOLDER -> HomePreview(context, { style(Surface.FOLDER) }, wallpaper, nightMode)
                 Surface.HOME_WIDGET -> WidgetPreview(context, { style(Surface.HOME_WIDGET) }, wallpaper, nightMode)
@@ -121,7 +122,7 @@ class PreviewStage(
         val grid = listOf(
             listOf(Surface.CONTROL_CENTER, Surface.NOTIFICATION),
             listOf(Surface.LOCK_WIDGET, Surface.FOLDER),
-            listOf(Surface.HOME_WIDGET, Surface.DOCK),
+            listOf(Surface.HOME_WIDGET, Surface.DOCK, Surface.APP_ICONS),
         )
         for ((r, surfaces) in grid.withIndex()) {
             val row = LinearLayout(context)
@@ -130,13 +131,14 @@ class PreviewStage(
                 v.contentDescription = "${s.title}: edit"
                 v.isClickable = true
                 v.setOnClickListener { pick(s) }
-                row.addView(v, LayoutParams(0, -1, 1f).apply { if (i == 0) marginEnd = gap })
+                row.addView(v, LayoutParams(0, -1, 1f).apply { if (i < surfaces.lastIndex) marginEnd = gap })
             }
             addView(row, LayoutParams(-1, 0, 1f).apply { if (r < grid.lastIndex) bottomMargin = gap })
         }
     }
 
     private fun badgeLabel(s: Surface) = when (s) {
+        Surface.APP_ICONS -> L("App icons")
         Surface.CONTROL_CENTER -> L("Control centre")
         Surface.NOTIFICATION -> L("Notifications")
         Surface.LOCK_WIDGET -> L("Lock screen")
@@ -148,6 +150,7 @@ class PreviewStage(
 
     fun refresh() {
         for (p in parts) when (p) {
+            is IconPreview -> p.refresh()
             is HomePreview -> p.refresh()
             is WidgetPreview -> p.refresh()
             is DockPreview -> p.refresh()
@@ -351,6 +354,113 @@ internal class HomePreview(
                 val y = height / 2f + (if (i < 2) -size - gap / 2 else gap / 2)
                 icon.color = APP_COLOURS[i]
                 c.drawRoundRect(x, y, x + size, y + size, size * 0.26f, size * 0.26f, icon)
+            }
+        }
+    }
+}
+
+/** App icons preview ([Surface.APP_ICONS]): row of live refractive or featherweight glass icon plates. */
+@SuppressLint("ViewConstructor")
+internal class IconPreview(
+    context: Context,
+    private val style: () -> GlassStyle,
+    private val shapes: () -> Shapes,
+    private val wallpaper: () -> Bitmap?,
+    private val nightMode: () -> Boolean,
+) : FrameLayout(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val scene = object : View(context) {
+        override fun onDraw(c: Canvas) = drawHomeScene(c, width.toFloat(), height.toFloat(), wallpaper(), paint, icons = false)
+    }
+    private val icons = List(4) { AppIcon(it) }
+
+    init {
+        roundOff(this, 20f)
+        addView(scene, LayoutParams(-1, -1))
+        val row = LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val pad = (6 * resources.displayMetrics.density).toInt()
+        row.setPadding(pad * 2, pad, pad * 2, pad)
+        for ((idx, ic) in icons.withIndex()) {
+            row.addView(ic, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                if (idx < icons.lastIndex) marginEnd = pad
+            })
+        }
+        addView(row, LayoutParams(-1, -1))
+    }
+
+    fun refresh() {
+        scene.invalidate()
+        icons.forEach { it.invalidate() }
+    }
+
+    private inner class AppIcon(private val index: Int) : View(context) {
+        private val lens = Looks.base(Surface.APP_ICONS, context)
+        private val skin = GlassSkin()
+        private val box = RectF()
+        private val glyph = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val side = minOf(w, h) * 0.72f
+            if (side <= 4f) return
+            val left = (w - side) / 2f
+            val top = (h - side) / 2f
+            box.set(left, top, left + side, top + side)
+
+            val dp = resources.displayMetrics.density
+            val st = style()
+            val sh = shapes()
+            val night = nightMode()
+            val defaultR = side * 0.24f
+            val r = when {
+                st.cornerDp >= Shapes.PILL -> side / 2f
+                st.cornerDp >= 0 -> minOf(st.cornerDp * dp * 0.5f, side / 2f)
+                else -> defaultR
+            }
+            if (st.enabled) {
+                if (sh.iconSkinOnly) {
+                    skin.draw(
+                        c = c,
+                        rect = box,
+                        radii = GlassSkin.uniform(r),
+                        tint = Looks.body(Surface.APP_ICONS, st, night),
+                        specular = Looks.specular(Surface.APP_ICONS) * st.glow,
+                        density = dp * 0.55f,
+                        st = st,
+                    )
+                } else {
+                    Looks.style(lens, Surface.APP_ICONS, dp * 0.55f, defaultR, night = night, st = st)
+                    if (st.cornerDp >= 0) lens.cornerRadius = r
+                    lens.blurRadiusOverride = st.blurPx(Looks.FOLDER_PREBLUR_PX * 0.35f)
+                    if (!lens.draw(c, this, scene, box)) {
+                        skin.draw(c, box, GlassSkin.uniform(r), Looks.body(Surface.APP_ICONS, st, night),
+                            Looks.specular(Surface.APP_ICONS) * st.glow, dp * 0.55f, st)
+                    }
+                }
+            } else {
+                glyph.color = if (night) 0xFF28282C.toInt() else 0xFFF4F5F7.toInt()
+                c.drawRoundRect(box, r, r, glyph)
+            }
+
+            glyph.color = APP_COLOURS[index % APP_COLOURS.size]
+            val gs = side * 0.22f
+            val cx = w / 2f
+            val cy = h / 2f
+            when (index % 4) {
+                0 -> c.drawCircle(cx, cy, gs, glyph)
+                1 -> c.drawRoundRect(cx - gs, cy - gs, cx + gs, cy + gs, gs * 0.35f, gs * 0.35f, glyph)
+                2 -> {
+                    c.drawRoundRect(cx - gs, cy - gs * 0.45f, cx + gs, cy + gs * 0.45f, gs * 0.4f, gs * 0.4f, glyph)
+                    c.drawCircle(cx, cy - gs * 0.65f, gs * 0.32f, glyph)
+                }
+                else -> {
+                    c.drawCircle(cx - gs * 0.38f, cy, gs * 0.55f, glyph)
+                    c.drawCircle(cx + gs * 0.38f, cy, gs * 0.55f, glyph)
+                }
             }
         }
     }
