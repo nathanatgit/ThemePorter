@@ -66,6 +66,16 @@ data class ThemeMetadata(
     val lockScreenWallpaperType: Int = 1,
 )
 
+/** How "Glassify Icons" renders icon backgrounds across standard .zmtp export and optional Xposed hooks. */
+enum class GlassIconMode {
+    /** Standard ThemePorter solid/custom-image plate. */
+    OFF,
+    /** Mode A: Pre-rendered frosted + two-lobe rim-lit Liquid Glass plates baked directly into .zmtp PNGs (rootless). */
+    BAKED_ZMTP,
+    /** Mode B: Export foreground-only toned/curved glyphs into .zmtp; live launcher hook draws refractive glass. */
+    XPOSED_LIVE,
+}
+
 /** The draw order for a pre-rendered fixed icon. It never changes the system's icon-shape setting. */
 enum class FixedIconComposition {
     /** Blend a translucent shaped plate behind the icon, so the imported artwork remains readable. */
@@ -172,7 +182,13 @@ data class BuildOptions(
      * too instead of the theme's unified background color.
      */
     val generatedIconOwnBackground: Boolean = true,
-)
+    val glassIconMode: GlassIconMode = GlassIconMode.OFF,
+    val glassSpec: dev.nebula.glass.GlassIconSpec = dev.nebula.glass.GlassIconSpec(),
+) {
+    /** Baked glass icons require an explicit outline; fall back to iOS Squircle when shape is None. */
+    val effectiveFixedShape: FixedIconShape
+        get() = if (glassIconMode == GlassIconMode.BAKED_ZMTP && fixedShape.isOriginal) FixedIconShape.IOS_SQUIRCLE else fixedShape
+}
 
 object ThemeIds {
     private val dateFormat = DateTimeFormatter.ofPattern("yyyyMMdd", Locale.ROOT)

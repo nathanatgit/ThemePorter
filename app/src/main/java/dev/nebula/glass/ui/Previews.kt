@@ -67,7 +67,7 @@ private fun drawHomeScene(c: Canvas, w: Float, h: Float, wallpaper: Bitmap?, pai
 }
 
 @SuppressLint("ViewConstructor")
-internal class PreviewStage(
+class PreviewStage(
     context: Context,
     private val style: (Surface) -> GlassStyle,
     private val shapes: () -> Shapes,

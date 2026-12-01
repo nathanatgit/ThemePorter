@@ -43,6 +43,14 @@ class SettingsStore(private val ctx: Context) {
     fun copyPreset(fromNight: Boolean, toNight: Boolean) =
         commit(config.withPreset(toNight, config.preset(fromNight)))
 
+    /** Update both Light and Dark global styles together (used by StudioPaletteSync). */
+    fun setGlobalPresets(light: GlobalStyle, dark: GlobalStyle) {
+        val next = config
+            .withPreset(false, config.preset(false).copy(global = light))
+            .withPreset(true, config.preset(true).copy(global = dark))
+        commit(next)
+    }
+
     /** The look being edited in [night] mode: [scope]'s own, or [scope] == null for All surfaces. */
     fun look(scope: Surface?, night: Boolean) = if (scope == null) config.preset(night).global else config.look(scope, night)
 
