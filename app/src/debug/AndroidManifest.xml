@@ -1,11 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application>
-        <!-- Debug builds only: runs the whole pipeline over adb, see DebugBuildActivity. -->
+        <!-- Debug builds only: runs the theme pipeline over adb. -->
         <activity
-            android:name=".debug.DebugBuildActivity"
+            android:name="com.nathanhanapps.nebulaThemePorter.debug.DebugBuildActivity"
             android:exported="true" />
+        <!-- Debug builds only: Liquid Glass launcher-shaped test bench. -->
+        <activity
+            android:name="dev.nebula.glass.lab.GlassLab"
+            android:exported="true"
+            android:label="Glass Lab"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
     </application>
 
 </manifest>

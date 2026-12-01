@@ -2,9 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Live settings broadcasts to SystemUI, launcher, and widget board: only this app may send them. -->
+    <permission
+        android:name="com.nathanhanapps.nebulathemestudio.permission.SETTINGS"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.nathanhanapps.nebulathemestudio.permission.SETTINGS" />
+
     <!--
         Themes live in Internal storage/Theme and sources can be anywhere, which the system file picker
-        on NebulaAIOS does not reach. All-files access lets the app browse and save directly.
+        on NebulaAIOS does not reach. All-files access lets the app browse/save directly and read
+        the wallpaper image for live previews and eyedropper.
     -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
@@ -29,11 +36,21 @@
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="@string/studio_app_name"
         android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
-        android:theme="@style/Theme.NebulaThemePorter">
+        android:theme="@style/Theme.NebulaThemeStudio">
+
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="Nebula Theme Studio: Liquid Glass &amp; Theme Builder for NebulaAIOS" />
+        <meta-data android:name="xposedminversion" android:value="82" />
+        <meta-data android:name="xposedscope" android:resource="@array/scope" />
+        <!-- Lets the app write MODE_WORLD_READABLE prefs that Vector serves to the hooks (XSharedPreferences). -->
+        <meta-data android:name="xposedsharedprefs" android:value="true" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -43,6 +60,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name="dev.nebula.glass.ui.SettingsActivity"
+            android:configChanges="orientation|screenSize"
+            android:exported="true"
+            android:label="@string/studio_app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+            </intent-filter>
+        </activity>
+
+        <!-- SystemUI lock-screen editor and launcher widget menu save state here; callers are UID-verified. -->
+        <provider
+            android:name="dev.nebula.glass.ui.LayoutProvider"
+            android:authorities="com.nathanhanapps.nebulathemestudio.layout"
+            android:exported="true" />
     </application>
 
 </manifest>

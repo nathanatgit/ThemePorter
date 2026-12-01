@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.nathanhanapps.nebulaThemePorter"
+    namespace = "com.nathanhanapps.nebulathemestudio"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.nathanhanapps.nebulaThemePorter"
-        minSdk = 26
+        applicationId = "com.nathanhanapps.nebulathemestudio"
+        minSdk = 31
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.4.0"
+        versionCode = 1
+        versionName = "2.0.0-alpha1"
 
         // Nubia/ZTE devices are all arm64; skip bundling other ABIs' native libs.
         ndk {
@@ -59,8 +59,8 @@ android {
     }
 
     androidResources {
-        // Overlay APKs are copied byte-for-byte into generated themes.
-        noCompress += "apk"
+        // Overlay APKs are copied byte-for-byte into generated themes; clock fonts are read directly from the APK.
+        noCompress += listOf("apk", "ttf")
     }
 
     packaging {
@@ -75,6 +75,10 @@ android {
 }
 
 dependencies {
+    implementation(project(":core-glass"))
+    implementation(project(":core-porter"))
+    implementation(project(":xposed-hooks"))
+
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.2")
@@ -87,11 +91,6 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
 
-    implementation("net.dongliu:apk-parser:2.6.10")
-
     testImplementation("junit:junit:4.13.2")
-    // ProjectStore serializes with org.json, which android.jar only stubs in unit tests.
-    testImplementation("org.json:json:20250107")
-
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
