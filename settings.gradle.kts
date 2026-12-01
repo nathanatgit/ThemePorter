@@ -11,8 +11,9 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url = uri("https://api.xposed.info/") }
     }
 }
 
-rootProject.name = "NebulaThemePorter"
-include(":app")
+rootProject.name = "NebulaThemeStudio"
+include(":core-glass", ":xposed-hooks", ":core-porter", ":app")
