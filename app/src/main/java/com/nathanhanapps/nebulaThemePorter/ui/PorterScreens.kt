@@ -121,6 +121,7 @@ import com.nathanhanapps.nebulaThemePorter.core.CurvePoint
 import com.nathanhanapps.nebulaThemePorter.core.DeviceIconId
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconShape
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconComposition
+import com.nathanhanapps.nebulaThemePorter.core.GlassIconMode
 import com.nathanhanapps.nebulaThemePorter.core.GradientMix
 import com.nathanhanapps.nebulaThemePorter.core.GrayscaleCurve
 import com.nathanhanapps.nebulaThemePorter.core.NebulaSpec
@@ -133,6 +134,8 @@ import com.nathanhanapps.nebulaThemePorter.storage.SavedProject
 import com.nathanhanapps.nebulaThemePorter.source.SourceKind
 import com.nathanhanapps.nebulaThemePorter.source.InstalledApps
 import com.nathanhanapps.nebulaThemePorter.storage.StorageAccess
+import dev.nebula.glass.GlobalStyle
+import dev.nebula.glass.StudioPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -143,8 +146,17 @@ import androidx.core.graphics.ColorUtils
 
 private const val GITHUB_REPO_URL = "https://github.com/nathanatgit/ThemePorter"
 
+enum class PorterLaunchKind { INSTALLED_PACK, ICON_PACK_APK, MTZ }
+data class PorterLaunchRequest(val kind: PorterLaunchKind, val nonce: Int)
+
 @Composable
-fun PorterApp(viewModel: PorterViewModel) {
+fun PorterApp(
+    viewModel: PorterViewModel,
+    launchRequest: PorterLaunchRequest? = null,
+    onConsumeLaunchRequest: () -> Unit = {},
+    liveGlassLookProvider: () -> GlobalStyle = { GlobalStyle() },
+    onSyncPaletteToGlass: ((StudioPalette) -> Unit)? = null,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showInstalledIconPacks by rememberSaveable { mutableStateOf(false) }
@@ -159,6 +171,21 @@ fun PorterApp(viewModel: PorterViewModel) {
     }
     val openMtz = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) viewModel.open(SourceKind.MTZ, uris)
+    }
+    LaunchedEffect(launchRequest?.nonce) {
+        launchRequest?.let { req ->
+            when (req.kind) {
+                PorterLaunchKind.INSTALLED_PACK -> {
+                    showInstalledIconPacks = true
+                    viewModel.loadInstalledIconPacks()
+                }
+                PorterLaunchKind.ICON_PACK_APK ->
+                    openIconPack.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
+                PorterLaunchKind.MTZ ->
+                    openMtz.launch(arrayOf("*/*"))
+            }
+            onConsumeLaunchRequest()
+        }
     }
     val pickWallpaper = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::setWallpaper)
@@ -223,14 +250,16 @@ fun PorterApp(viewModel: PorterViewModel) {
                 }
             }
             ConfigureScreen(
-            state = state,
-            viewModel = viewModel,
-            onPickWallpaper = { pickWallpaper.launch(arrayOf("image/*")) },
-            onPickFixedBackground = { pickFixedBackground.launch(arrayOf("image/png")) },
-            // Nubia DocumentsUI disables choosing /Theme itself. Start from its normal location picker instead.
-            onChooseOutputFolder = { runCatching { chooseOutputFolder.launch(null) } },
-            onRequestAccess = requestFileAccess,
-            onBuild = startBuild,
+                state = state,
+                viewModel = viewModel,
+                onPickWallpaper = { pickWallpaper.launch(arrayOf("image/*")) },
+                onPickFixedBackground = { pickFixedBackground.launch(arrayOf("image/png")) },
+                // Nubia DocumentsUI disables choosing /Theme itself. Start from its normal location picker instead.
+                onChooseOutputFolder = { runCatching { chooseOutputFolder.launch(null) } },
+                onRequestAccess = requestFileAccess,
+                onBuild = startBuild,
+                liveGlassLookProvider = liveGlassLookProvider,
+                onSyncPaletteToGlass = onSyncPaletteToGlass,
             )
         }
         Stage.BUILDING -> BusyScreen(state.progress?.label ?: stringResource(R.string.building), state.progress)
@@ -256,7 +285,7 @@ fun PorterApp(viewModel: PorterViewModel) {
  * so the card shows the shape/tint/curves that were actually saved rather than a generic placeholder.
  */
 @Composable
-private fun SavedProjectCard(project: SavedProject, onClick: () -> Unit, onLongClick: () -> Unit) {
+fun SavedProjectCard(project: SavedProject, onClick: () -> Unit, onLongClick: () -> Unit) {
     val context = LocalContext.current
     val preview by produceState<ImageBitmap?>(initialValue = null, project.id, project.savedAt) {
         value = withContext(Dispatchers.IO) {
@@ -303,7 +332,7 @@ private fun SavedProjectCard(project: SavedProject, onClick: () -> Unit, onLongC
 }
 
 @Composable
-private fun SavedProjectSheet(
+fun SavedProjectSheet(
     project: SavedProject,
     onEdit: () -> Unit,
     onBuild: () -> Unit,
@@ -324,10 +353,10 @@ private fun SavedProjectSheet(
     )
 }
 
-private fun themesAppIntent(context: Context) =
+fun themesAppIntent(context: Context) =
     context.packageManager.getLaunchIntentForPackage(StorageAccess.THEMES_APP_PACKAGE)
 
-private fun openThemesApp(context: Context) {
+fun openThemesApp(context: Context) {
     themesAppIntent(context)?.let { runCatching { context.startActivity(it) } }
 }
 
@@ -686,7 +715,7 @@ private fun SectionHeader(title: String, subtitle: String) {
 }
 
 @Composable
-private fun CrashNoticeCard(report: String, onCopy: (String) -> Unit, onDismiss: () -> Unit) {
+fun CrashNoticeCard(report: String, onCopy: (String) -> Unit, onDismiss: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth().clickable { onCopy(report) },
         shape = MaterialTheme.shapes.large,
@@ -708,7 +737,7 @@ private fun CrashNoticeCard(report: String, onCopy: (String) -> Unit, onDismiss:
 }
 
 @Composable
-private fun NoticeCard(
+fun NoticeCard(
     title: String,
     detail: String,
     containerColor: Color,
@@ -769,6 +798,8 @@ private fun ConfigureScreen(
     onChooseOutputFolder: () -> Unit,
     onRequestAccess: () -> Unit,
     onBuild: () -> Unit,
+    liveGlassLookProvider: () -> GlobalStyle = { GlobalStyle() },
+    onSyncPaletteToGlass: ((StudioPalette) -> Unit)? = null,
 ) {
     val summary = state.summary ?: return
     val options = state.options
@@ -965,7 +996,28 @@ private fun ConfigureScreen(
                     if (state.wallpaperName == null && state.selectedWallpaperId == null) {
                         GeneratedWallpaperStudio(options, viewModel)
                     }
+                    state.studioPalette?.let { palette ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = {
+                                    viewModel.syncFromStudioPalette(palette)
+                                    onSyncPaletteToGlass?.invoke(palette)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.sync_palette_to_studio))
+                            }
+                        }
+                    }
                 }
+            }
+            item {
+                GlassifySection(
+                    options = options,
+                    pairGlassOnSave = state.pairGlassOnSave,
+                    viewModel = viewModel,
+                    liveGlassLookProvider = liveGlassLookProvider,
+                )
             }
             item {
                 Section(stringResource(R.string.fixed_icon_shape)) {
@@ -973,7 +1025,7 @@ private fun ConfigureScreen(
                     Hint(stringResource(R.string.fixed_shape_section_detail))
                 }
             }
-            if (!options.fixedShape.isOriginal) {
+            if (!options.effectiveFixedShape.isOriginal || options.glassIconMode != GlassIconMode.OFF) {
                 item {
                     FixedIconCompositionSection(
                         options,
@@ -1591,6 +1643,7 @@ private fun DynamicPreviewCell(
         initialValue = null,
         options.fixedShape, options.fixedComposition, options.fixedTintColor, options.fixedTintStrength, options.fixedTintBlendMode,
         options.fixedIconScale, options.fixedIconAlpha, options.fixedBackgroundScale, options.padBackground, options.generateMissingDynamicIcons,
+        options.glassIconMode, options.glassSpec,
     ) {
         delay(90)
         value = preview(options)
@@ -2356,6 +2409,66 @@ private fun ErrorScreen(message: String, onHome: () -> Unit) {
 
 private fun formatBytes(bytes: Long): String =
     if (bytes >= 1024 * 1024) String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0)) else "${bytes / 1024} KB"
+
+@Composable
+private fun GlassifySection(
+    options: BuildOptions,
+    pairGlassOnSave: Boolean,
+    viewModel: PorterViewModel,
+    liveGlassLookProvider: () -> GlobalStyle,
+) {
+    val spec = options.glassSpec
+    Section(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_icons_title)) {
+        ChoiceChips(
+            listOf(
+                GlassIconMode.OFF to stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_off),
+                GlassIconMode.BAKED_ZMTP to stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_baked),
+                GlassIconMode.XPOSED_LIVE to stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_xposed),
+            ),
+            options.glassIconMode,
+            viewModel::setGlassIconMode,
+        )
+        Hint(
+            when (options.glassIconMode) {
+                GlassIconMode.OFF -> stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_off_detail)
+                GlassIconMode.BAKED_ZMTP -> stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_baked_detail)
+                GlassIconMode.XPOSED_LIVE -> stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_xposed_detail)
+            },
+        )
+        if (options.glassIconMode == GlassIconMode.BAKED_ZMTP) {
+            Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_frost, spec.frost), style = MaterialTheme.typography.labelLarge)
+            Slider(spec.frost.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(frost = v.roundToInt()) } }, valueRange = 0f..200f)
+
+            Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_glow, spec.glow), style = MaterialTheme.typography.labelLarge)
+            Slider(spec.glow.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(glow = v.roundToInt()) } }, valueRange = 0f..300f)
+
+            Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_angle, spec.glowAngle), style = MaterialTheme.typography.labelLarge)
+            Slider(spec.glowAngle.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(glowAngle = v.roundToInt() % 360) } }, valueRange = 0f..359f)
+
+            Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_body_alpha, spec.bodyAlpha), style = MaterialTheme.typography.labelLarge)
+            Slider(spec.bodyAlpha.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(bodyAlpha = v.roundToInt()) } }, valueRange = 15f..95f)
+
+            SwitchRow(
+                title = stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_wallpaper_backed),
+                detail = stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_wallpaper_backed_detail),
+                checked = spec.wallpaperBacked,
+                onChange = { on -> viewModel.updateGlassSpec { it.copy(wallpaperBacked = on) } },
+            )
+            FilledTonalButton(
+                onClick = { viewModel.syncGlassSpecFromLiveLook(liveGlassLookProvider()) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_match_live_look))
+            }
+        }
+        SwitchRow(
+            title = stringResource(com.nathanhanapps.nebulathemestudio.R.string.pair_glass_on_save),
+            detail = stringResource(com.nathanhanapps.nebulathemestudio.R.string.pair_glass_on_save_detail),
+            checked = pairGlassOnSave,
+            onChange = viewModel::setPairGlassOnSave,
+        )
+    }
+}
 
 @Composable
 private fun localizedFixedShapeLabel(shape: FixedIconShape): String = stringResource(

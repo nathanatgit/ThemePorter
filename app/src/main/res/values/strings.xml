@@ -1,4 +1,49 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="studio_app_name">Nebula Theme Studio</string>
+    <string name="tab_studio">Studio</string>
+    <string name="tab_theme_icons">Theme &amp; Icons</string>
+    <string name="tab_liquid_glass">Liquid Glass</string>
+
+    <string name="studio_status_xposed_on">Xposed Active</string>
+    <string name="studio_status_rootless">Rootless .zmtp Mode</string>
+    <string name="studio_hero_subtitle">Unified icon pack porter, Glassify Icons, and ColorOS-style Liquid Glass for NebulaAIOS.</string>
+    <string name="studio_rootless_hint">Xposed is inactive — live system hooks need Vector/LSPosed, while offline .zmtp Glassify Icons and live previews work without root.</string>
+
+    <string name="palette_sync_title">Wallpaper &amp; Palette Sync</string>
+    <string name="palette_sync_detail">Extract harmonic tones from the active wallpaper and sync them across icon plates and Liquid Glass presets.</string>
+    <string name="palette_sync_both">Sync Both</string>
+    <string name="palette_sync_glass">Glass</string>
+    <string name="palette_sync_icons">Icons</string>
+    <string name="palette_synced_both">Synced palette to Liquid Glass and Icon Studio</string>
+    <string name="palette_synced_glass">Synced palette to Light and Dark Liquid Glass presets</string>
+    <string name="palette_synced_icons">Synced palette to icon plate and tint</string>
+    <string name="sync_palette_to_studio">Sync Wallpaper Palette to Glass &amp; Icons</string>
+
+    <string name="glassify_icons_title">Glassify Icons</string>
+    <string name="glassify_mode_off">Classic Plate</string>
+    <string name="glassify_mode_baked">Baked Glass (.zmtp)</string>
+    <string name="glassify_mode_xposed">Live Xposed Glass</string>
+    <string name="glassify_mode_off_detail">Standard ThemePorter solid or custom-image icon plate.</string>
+    <string name="glassify_mode_baked_detail">Pre-renders frosted, directional rim-lit Liquid Glass plates into the .zmtp archive. Works 100% rootless via the Themes app.</string>
+    <string name="glassify_mode_xposed_detail">Exports foreground-only glyphs into .zmtp so the optional Xposed launcher hook draws live wallpaper-refracting glass behind every icon.</string>
+    <string name="glassify_frost">Glass frost: %1$d%%</string>
+    <string name="glassify_glow">Edge glow: %1$d%%</string>
+    <string name="glassify_angle">Light angle: %1$d°</string>
+    <string name="glassify_body_alpha">Body opacity: %1$d%%</string>
+    <string name="glassify_wallpaper_backed">Wallpaper-toned glass backing</string>
+    <string name="glassify_wallpaper_backed_detail">Adds a deep tinted backdrop inside baked plates so glass depth stays crisp even if the launcher composites PNGs over dark layers.</string>
+    <string name="glassify_match_live_look">Match Liquid Glass Look</string>
+
+    <string name="pair_glass_on_save">Pair Liquid Glass look with project</string>
+    <string name="pair_glass_on_save_detail">Stores the active Liquid Glass config inside saved tweaks so rebuilding restores both theme and glass.</string>
+    <string name="glassify_badge_baked">Baked Glass</string>
+    <string name="glassify_badge_xposed">Live Xposed</string>
+    <string name="glassify_badge_paired">Paired Glass</string>
+    <string name="apply_paired_glass">Apply Glass</string>
+
+    <string name="glass_settings_imported">Glass settings imported</string>
+    <string name="glass_settings_invalid">Not a valid Nebula Theme Studio settings file</string>
+    <string name="glass_restarted">Restarted scoped packages</string>
+    <string name="glass_restart_failed">Restart failed: root (su) unavailable</string>
 </resources>

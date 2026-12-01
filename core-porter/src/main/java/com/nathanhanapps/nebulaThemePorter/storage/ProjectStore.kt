@@ -6,10 +6,12 @@ import com.nathanhanapps.nebulaThemePorter.core.CurvePoint
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconComposition
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconShape
 import com.nathanhanapps.nebulaThemePorter.core.GeneratedWallpaper
+import com.nathanhanapps.nebulaThemePorter.core.GlassIconMode
 import com.nathanhanapps.nebulaThemePorter.core.GradientMix
 import com.nathanhanapps.nebulaThemePorter.core.GrayscaleCurve
 import com.nathanhanapps.nebulaThemePorter.core.TintBlendMode
 import com.nathanhanapps.nebulaThemePorter.source.SourceKind
+import dev.nebula.glass.GlassIconSpec
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -56,6 +58,8 @@ data class SavedProject(
     val selectedWallpaperId: String? = null,
     val wallpaperName: String? = null,
     val fixedBackgroundName: String? = null,
+    val glassConfigJson: String? = null,
+    val paletteSyncEnabled: Boolean = false,
 )
 
 /**
@@ -127,6 +131,8 @@ class ProjectStore(private val root: File) {
         p.selectedWallpaperId?.let { put("selectedWallpaperId", it) }
         p.wallpaperName?.let { put("wallpaperName", it) }
         p.fixedBackgroundName?.let { put("fixedBackgroundName", it) }
+        p.glassConfigJson?.let { put("glassConfigJson", it) }
+        if (p.paletteSyncEnabled) put("paletteSyncEnabled", true)
     }
 
     private fun sourceToJson(source: ProjectSource) = JSONObject().apply {
@@ -165,6 +171,8 @@ class ProjectStore(private val root: File) {
             selectedWallpaperId = json.optStringOrNull("selectedWallpaperId"),
             wallpaperName = json.optStringOrNull("wallpaperName"),
             fixedBackgroundName = json.optStringOrNull("fixedBackgroundName"),
+            glassConfigJson = json.optStringOrNull("glassConfigJson"),
+            paletteSyncEnabled = json.optBoolean("paletteSyncEnabled", false),
         )
     }
 
@@ -182,6 +190,8 @@ class ProjectStore(private val root: File) {
         put("generateMissingDynamicIcons", o.generateMissingDynamicIcons)
         put("generateMissingAppIcons", o.generateMissingAppIcons)
         put("generatedIconOwnBackground", o.generatedIconOwnBackground)
+        put("glassIconMode", o.glassIconMode.name)
+        put("glassSpec", o.glassSpec.toJson())
         put("generatedWallpaper", JSONObject().apply {
             put("colorA", o.generatedWallpaper.colorA)
             put("colorB", o.generatedWallpaper.colorB)
@@ -211,6 +221,8 @@ class ProjectStore(private val root: File) {
             generateMissingDynamicIcons = json.optBoolean("generateMissingDynamicIcons", d.generateMissingDynamicIcons),
             generateMissingAppIcons = json.optBoolean("generateMissingAppIcons", d.generateMissingAppIcons),
             generatedIconOwnBackground = json.optBoolean("generatedIconOwnBackground", d.generatedIconOwnBackground),
+            glassIconMode = json.enum("glassIconMode", d.glassIconMode, GlassIconMode::valueOf),
+            glassSpec = json.optJSONObject("glassSpec")?.let(GlassIconSpec::fromJson) ?: d.glassSpec,
             generatedWallpaper = if (gw == null) dw else GeneratedWallpaper(
                 colorA = gw.optLong("colorA", dw.colorA),
                 colorB = gw.optLong("colorB", dw.colorB),

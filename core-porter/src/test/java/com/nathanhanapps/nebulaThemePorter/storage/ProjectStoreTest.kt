@@ -5,10 +5,12 @@ import com.nathanhanapps.nebulaThemePorter.core.CurvePoint
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconComposition
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconShape
 import com.nathanhanapps.nebulaThemePorter.core.GeneratedWallpaper
+import com.nathanhanapps.nebulaThemePorter.core.GlassIconMode
 import com.nathanhanapps.nebulaThemePorter.core.GradientMix
 import com.nathanhanapps.nebulaThemePorter.core.GrayscaleCurve
 import com.nathanhanapps.nebulaThemePorter.core.TintBlendMode
 import com.nathanhanapps.nebulaThemePorter.source.SourceKind
+import dev.nebula.glass.GlassIconSpec
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -189,5 +191,37 @@ class ProjectStoreTest {
         store.write(sample().copy(options = BuildOptions(fixedTintColor = null)))
 
         assertNull(requireNotNull(store.read("p1")).options.fixedTintColor)
+    }
+
+    @Test
+    fun `round trips glassify options and paired glass config`() {
+        val store = store()
+        val glassSpec = GlassIconSpec(
+            frost = 140,
+            glow = 175,
+            glowAngle = 315,
+            bodyAlpha = 52,
+            tinted = true,
+            tintColor = 0xFF2255AA.toInt(),
+            edgeColor = 0xFF99CCFF.toInt(),
+            glowColor = 0xFFFF88AA.toInt(),
+            wallpaperBacked = false,
+            backingColor = 0xFF102030.toInt(),
+        )
+        val paired = sample("p2").copy(
+            options = sample("p2").options.copy(
+                glassIconMode = GlassIconMode.BAKED_ZMTP,
+                glassSpec = glassSpec,
+            ),
+            glassConfigJson = """{"global":{"tinted":true}}""",
+            paletteSyncEnabled = true,
+        )
+        store.write(paired)
+
+        val read = requireNotNull(store.read("p2"))
+        assertEquals(GlassIconMode.BAKED_ZMTP, read.options.glassIconMode)
+        assertEquals(glassSpec, read.options.glassSpec)
+        assertEquals("""{"global":{"tinted":true}}""", read.glassConfigJson)
+        assertTrue(read.paletteSyncEnabled)
     }
 }

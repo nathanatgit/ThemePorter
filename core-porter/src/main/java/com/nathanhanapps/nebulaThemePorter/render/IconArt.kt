@@ -12,12 +12,15 @@ import android.graphics.Typeface
 import com.nathanhanapps.nebulaThemePorter.core.CalendarTextStyle
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconShape
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconComposition
+import com.nathanhanapps.nebulaThemePorter.core.GlassIconMode
 import com.nathanhanapps.nebulaThemePorter.core.IconMaskShape
 import com.nathanhanapps.nebulaThemePorter.core.NebulaSpec
 import com.nathanhanapps.nebulaThemePorter.core.TintBlendMode
 import com.nathanhanapps.nebulaThemePorter.source.CalendarSource
 import com.nathanhanapps.nebulaThemePorter.source.ClockSource
 import com.nathanhanapps.nebulaThemePorter.source.ThemeSource
+import dev.nebula.glass.GlassIconPlate
+import dev.nebula.glass.GlassIconSpec
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -72,26 +75,46 @@ object FixedIconArt {
          * backgroundSize (`size * backgroundScale`); a mismatched size silently stretches. Ownership stays with
          * the caller: unlike a plate this function builds itself, a supplied one is never recycled here. */
         plate: Bitmap? = null,
+        glassIconMode: GlassIconMode = GlassIconMode.OFF,
+        glassSpec: GlassIconSpec = GlassIconSpec(),
     ): Bitmap {
         val prepared = curveLut?.let { Bitmaps.curve(source, it) } ?: source
         val artwork = tintColor?.let { Bitmaps.tint(prepared, it, tintStrength, tintBlendMode) } ?: prepared
         if (prepared !== source && prepared !== artwork) prepared.recycle()
-        if (shape.isOriginal) return Bitmaps.fit(artwork, size).also { if (artwork !== source) artwork.recycle() }
-        val backgroundSize = (size * backgroundScale.coerceIn(0.35f, 1.25f)).toInt().coerceAtLeast(1)
+
         val iconFraction = iconScale.coerceIn(0.25f, 1.25f)
         val alpha = (iconAlpha.coerceIn(0f, 1f) * 255).toInt()
+        if (glassIconMode == GlassIconMode.XPOSED_LIVE) {
+            val out = Bitmaps.square(size)
+            val icon = Bitmaps.fit(artwork, size, if (shape.isOriginal) 1f else iconFraction)
+            Canvas(out).drawBitmap(icon, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.alpha = alpha })
+            icon.recycle()
+            if (artwork !== source) artwork.recycle()
+            return out
+        }
+
+        val effectiveShape = if (glassIconMode == GlassIconMode.BAKED_ZMTP && shape.isOriginal) FixedIconShape.IOS_SQUIRCLE else shape
+        if (effectiveShape.isOriginal) return Bitmaps.fit(artwork, size).also { if (artwork !== source) artwork.recycle() }
+        val backgroundSize = (size * backgroundScale.coerceIn(0.35f, 1.25f)).toInt().coerceAtLeast(1)
         val out = Bitmaps.square(size)
-        // Flattened to opaque: the plate is the only thing on screen showing the chosen shape (Overlay's glyph
-        // sits smaller on top, untouched), so a pack iconBack's own baked-in silhouette must not survive the clip
-        // below unflattened, or every shape choice ends up looking like the pack's own.
-        val builtPlate = plate ?: plate(shape, backgroundSize, padColor, iconBack, flatten = true, tintBlendMode)
+        // Flattened to opaque in OFF mode: the plate is the only thing on screen showing the chosen shape.
+        // In BAKED_ZMTP mode, GlassIconPlate renders the frosted rim-lit Liquid Glass plate.
+        val builtPlate = plate ?: buildPlate(effectiveShape, backgroundSize, padColor, iconBack, tintBlendMode, glassIconMode, glassSpec)
         when (composition) {
             FixedIconComposition.OVERLAY -> {
                 drawCentered(Canvas(out), builtPlate, recycle = plate == null)
                 // A plate is an overlay treatment, not a veil over the imported glyph. Keep the glyph on top,
                 // with its own outline untouched, so the selected shape reads from the plate's margin instead.
                 val icon = Bitmaps.fit(artwork, size, iconFraction)
-                Canvas(out).drawBitmap(icon, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.alpha = alpha })
+                val outCanvas = Canvas(out)
+                if (glassIconMode == GlassIconMode.BAKED_ZMTP) {
+                    val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        this.alpha = (alpha * 0.24f).toInt().coerceIn(0, 255)
+                        colorFilter = android.graphics.PorterDuffColorFilter(Color.BLACK, android.graphics.PorterDuff.Mode.SRC_IN)
+                    }
+                    outCanvas.drawBitmap(icon, 0f, size * 0.015f, shadowPaint)
+                }
+                outCanvas.drawBitmap(icon, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { this.alpha = alpha })
                 icon.recycle()
             }
             FixedIconComposition.COVER -> {
@@ -105,14 +128,14 @@ object FixedIconArt {
                 val trimmed = Bitmaps.trimToSquare(artwork) ?: artwork
                 val covered = Bitmaps.cover(trimmed, backgroundSize, backgroundSize)
                 if (trimmed !== artwork) trimmed.recycle()
-                val clipped = Shapes.clip(covered, shape, backgroundSize)
+                val clipped = Shapes.clip(covered, effectiveShape, backgroundSize)
                 covered.recycle()
                 drawCentered(Canvas(out), clipped)
             }
             FixedIconComposition.CLIP -> {
                 drawCentered(Canvas(out), builtPlate, recycle = plate == null)
                 val icon = Bitmaps.fit(artwork, backgroundSize, iconFraction / backgroundScale.coerceAtLeast(0.35f))
-                val clipped = Shapes.clip(icon, shape, backgroundSize)
+                val clipped = Shapes.clip(icon, effectiveShape, backgroundSize)
                 icon.recycle()
                 drawCentered(Canvas(out), clipped)
             }
@@ -123,12 +146,29 @@ object FixedIconArt {
 
     /**
      * Builds the same background plate [render] draws behind an icon (shape-clipped, opaque-flattened
-     * iconBack/padColor). Exposed so a caller rendering many icons that share shape/backgroundScale/padColor/
-     * iconBack/tintBlendMode - a grid of thumbnails, most obviously - can build it once and pass it back into
-     * [render]'s `plate` parameter instead of paying for the identical cover/tint/flatten/clip work per icon.
+     * iconBack/padColor, or frosted rim-lit [GlassIconPlate] in [GlassIconMode.BAKED_ZMTP]).
      */
-    fun buildPlate(shape: FixedIconShape, size: Int, padColor: Int, iconBack: Bitmap?, tintBlendMode: TintBlendMode = TintBlendMode.MULTIPLY): Bitmap =
-        plate(shape, size, padColor, iconBack, flatten = true, tintBlendMode)
+    fun buildPlate(
+        shape: FixedIconShape,
+        size: Int,
+        padColor: Int,
+        iconBack: Bitmap?,
+        tintBlendMode: TintBlendMode = TintBlendMode.MULTIPLY,
+        glassIconMode: GlassIconMode = GlassIconMode.OFF,
+        glassSpec: GlassIconSpec = GlassIconSpec(),
+    ): Bitmap = when (glassIconMode) {
+        GlassIconMode.XPOSED_LIVE -> Bitmaps.square(size)
+        GlassIconMode.BAKED_ZMTP -> {
+            val effectiveShape = if (shape.isOriginal) FixedIconShape.IOS_SQUIRCLE else shape
+            GlassIconPlate.render(
+                size = size,
+                outline = Shapes.path(effectiveShape, size.toFloat()),
+                insetOutline = { inset -> Shapes.path(effectiveShape, size.toFloat(), inset) },
+                spec = glassSpec,
+            )
+        }
+        GlassIconMode.OFF -> plate(shape, size, padColor, iconBack, flatten = true, tintBlendMode)
+    }
 
     private fun drawCentered(canvas: Canvas, bitmap: Bitmap, recycle: Boolean = true) {
         val left = (canvas.width - bitmap.width) / 2
@@ -222,20 +262,28 @@ object DynamicIcons {
         iconScale: Float = 1f,
         iconAlpha: Float = 1f,
         backgroundScale: Float = 1f,
+        glassIconMode: GlassIconMode = GlassIconMode.OFF,
+        glassSpec: GlassIconSpec = GlassIconSpec(),
     ): Bitmap {
         val strip = Bitmap.createBitmap(F * NebulaSpec.CALENDAR_FRAMES, F, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(strip)
-        val plate = if (clipSource) FixedIconArt.buildPlate(shape, plateSize(backgroundScale), padColor, iconBack, tintBlendMode) else null
-        // Each frame goes through the very same call an app icon does, so composition, icon size and background
-        // size reach the calendar exactly as they reach everything else. Composing the frame here by hand instead
-        // meant a full-size plate with full-size art stacked on it no matter what those three controls said.
-        // tintColor is null because loadCalendar already tinted this artwork - render() would otherwise tint twice.
+        val liveGlass = glassIconMode == GlassIconMode.XPOSED_LIVE
+        val plate = if (clipSource && !liveGlass) {
+            FixedIconArt.buildPlate(shape, plateSize(backgroundScale), padColor, iconBack, tintBlendMode, glassIconMode, glassSpec)
+        } else null
         fun compose(bitmap: Bitmap): Bitmap =
-            if (!clipSource) Bitmaps.fit(bitmap, F)
+            if (liveGlass) FixedIconArt.render(
+                source = bitmap, shape = shape, composition = composition, iconScale = iconScale,
+                iconAlpha = iconAlpha, tintColor = null, tintStrength = 1f, backgroundScale = backgroundScale,
+                padColor = padColor, iconBack = iconBack, tintBlendMode = tintBlendMode, size = F,
+                plate = null, glassIconMode = glassIconMode, glassSpec = glassSpec,
+            )
+            else if (!clipSource) Bitmaps.fit(bitmap, F)
             else FixedIconArt.render(
                 source = bitmap, shape = shape, composition = composition, iconScale = iconScale,
                 iconAlpha = iconAlpha, tintColor = null, tintStrength = 1f, backgroundScale = backgroundScale,
-                padColor = padColor, iconBack = iconBack, tintBlendMode = tintBlendMode, size = F, plate = plate,
+                padColor = padColor, iconBack = iconBack, tintBlendMode = tintBlendMode, size = F,
+                plate = plate, glassIconMode = glassIconMode, glassSpec = glassSpec,
             )
 
         if (art.hasCompleteDays) {
@@ -248,12 +296,13 @@ object DynamicIcons {
                 if (first == null) first = tile
                 canvas.drawBitmap(tile, (day - 1) * F.toFloat(), 0f, null)
             }
-            first?.let { canvas.drawBitmap(it, 31 * F.toFloat(), 0f, null) }
+            if (!liveGlass) first?.let { canvas.drawBitmap(it, 31 * F.toFloat(), 0f, null) }
             return strip
         }
 
         val background = art.background?.let(::compose)
         when {
+            liveGlass -> Unit // Transparent background frame so the live Xposed glass plate sits behind the date.
             background != null -> canvas.drawBitmap(background, 31 * F.toFloat(), 0f, null)
             // No calendar art of its own, so the frame is the plate alone - centered where render() would put it,
             // so a background size under 100% leaves the same margin an app icon gets.
@@ -296,11 +345,17 @@ object DynamicIcons {
         iconScale: Float = 1f,
         iconAlpha: Float = 1f,
         backgroundScale: Float = 1f,
+        glassIconMode: GlassIconMode = GlassIconMode.OFF,
+        glassSpec: GlassIconSpec = GlassIconSpec(),
     ): Bitmap {
         val strip = Bitmap.createBitmap(F * NebulaSpec.CLOCK_FRAMES, F, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(strip)
-        val plate = if (clipSource) FixedIconArt.buildPlate(shape, plateSize(backgroundScale), padColor, iconBack, tintBlendMode) else null
+        val liveGlass = glassIconMode == GlassIconMode.XPOSED_LIVE
+        val plate = if (clipSource && !liveGlass) {
+            FixedIconArt.buildPlate(shape, plateSize(backgroundScale), padColor, iconBack, tintBlendMode, glassIconMode, glassSpec)
+        } else null
         val dialIsDark = when {
+            liveGlass -> false
             plate != null -> isDark(plate.getPixel(plate.width / 2, plate.height / 2))
             tintColor != null -> isDark(tintColor)
             else -> false
@@ -321,13 +376,20 @@ object DynamicIcons {
         }
         val dial = art?.dial?.let { source ->
             // The same composition call an app icon gets; already tinted by loadClock, hence tintColor = null.
-            if (clipSource) FixedIconArt.render(
+            if (liveGlass) FixedIconArt.render(
                 source = source, shape = shape, composition = composition, iconScale = iconScale,
                 iconAlpha = iconAlpha, tintColor = null, tintStrength = 1f, backgroundScale = backgroundScale,
-                padColor = padColor, iconBack = iconBack, tintBlendMode = tintBlendMode, size = F, plate = plate,
+                padColor = padColor, iconBack = iconBack, tintBlendMode = tintBlendMode, size = F,
+                plate = null, glassIconMode = glassIconMode, glassSpec = glassSpec,
+            )
+            else if (clipSource) FixedIconArt.render(
+                source = source, shape = shape, composition = composition, iconScale = iconScale,
+                iconAlpha = iconAlpha, tintColor = null, tintStrength = 1f, backgroundScale = backgroundScale,
+                padColor = padColor, iconBack = iconBack, tintBlendMode = tintBlendMode, size = F,
+                plate = plate, glassIconMode = glassIconMode, glassSpec = glassSpec,
             )
             else Bitmaps.square(F).also { Bitmaps.drawCentered(Canvas(it), source, 0f, F, F / art.canvasSize.toFloat()) }
-        } ?: generatedDial(shape, dialIsDark, plate, tintColor)
+        } ?: generatedDial(shape, dialIsDark, plate, tintColor, transparent = liveGlass)
         canvas.drawBitmap(dial, (2 * F).toFloat(), 0f, null)
         return strip
     }
@@ -343,14 +405,14 @@ object DynamicIcons {
         return shape?.let { Shapes.clip(plate, it, size) } ?: plate
     }
 
-    private fun generatedDial(shape: FixedIconShape, dark: Boolean, plate: Bitmap?, tintColor: Int?): Bitmap {
+    private fun generatedDial(shape: FixedIconShape, dark: Boolean, plate: Bitmap?, tintColor: Int?, transparent: Boolean = false): Bitmap {
         // Drawn onto its own frame rather than straight onto the caller's plate: that plate is shared with the
         // dial-composition path above, and is smaller than F whenever background size drops below 100%.
         val dial = Bitmaps.square(F)
         val canvas = Canvas(dial)
-        val face = plate ?: Shapes.clip(Bitmaps.solid(F, tintColor ?: Color.WHITE), shape, F)
-        canvas.drawBitmap(face, (F - face.width) / 2f, (F - face.height) / 2f, null)
-        val scale = face.width / F.toFloat()
+        val face = if (transparent) null else (plate ?: Shapes.clip(Bitmaps.solid(F, tintColor ?: Color.WHITE), shape, F))
+        if (face != null) canvas.drawBitmap(face, (F - face.width) / 2f, (F - face.height) / 2f, null)
+        val scale = if (face != null) face.width / F.toFloat() else 0.86f
         val tick = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (dark) Color.WHITE else 0xFFB0B4BA.toInt()
             strokeWidth = F * 0.018f * scale

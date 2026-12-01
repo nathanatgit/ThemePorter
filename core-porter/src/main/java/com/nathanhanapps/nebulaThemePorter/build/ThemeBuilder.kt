@@ -6,6 +6,7 @@ import com.nathanhanapps.nebulaThemePorter.R
 import com.nathanhanapps.nebulaThemePorter.core.BuildOptions
 import com.nathanhanapps.nebulaThemePorter.core.DeviceIconId
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconShape
+import com.nathanhanapps.nebulaThemePorter.core.GlassIconMode
 import com.nathanhanapps.nebulaThemePorter.core.GrayscaleCurve
 import com.nathanhanapps.nebulaThemePorter.core.IconPlan
 import com.nathanhanapps.nebulaThemePorter.core.IconMaskShape
@@ -75,7 +76,7 @@ class ThemeBuilder(private val context: Context) {
         val iconsZip = File(workDir, "icons_cur.zip")
         // Fixed themes carry no per-shape config variants. Their visible assets therefore follow the same baked
         // outline as app icons, including custom outlines the system itself cannot select.
-        val fixedVisualShape: FixedIconShape = options.fixedShape.takeUnless { it.isOriginal } ?: FixedIconShape.SQUARE
+        val fixedVisualShape: FixedIconShape = options.effectiveFixedShape.takeUnless { it.isOriginal } ?: FixedIconShape.SQUARE
         // A generated device icon has no shape or plate of its own, unlike real pack/theme artwork, so it can
         // never use FixedIconShape.NONE's "keep the imported PNG as-is" passthrough - fall back to the same
         // outline the unthemed-app background plate already uses.
@@ -94,13 +95,12 @@ class ThemeBuilder(private val context: Context) {
         val iconBack = customFixedBack ?: sourceIconBack
         // One plate for the whole pack. [FixedIconArt.render] otherwise rebuilds this identical
         // cover/tint/flatten/clip bitmap once per icon, which is the largest redundant cost in a build - and got
-        // markedly more expensive once the tint gained selectable blend modes. fallbackFixedShape is
-        // fixedVisualShape and a non-original options.fixedShape is too, so this one plate serves both branches
-        // of renderIcon's shape choice; an original options.fixedShape makes render() return before it is read.
+        // markedly more expensive once the tint gained selectable blend modes.
         val plateSize = (NebulaSpec.FIXED_ICON_SIZE * options.fixedBackgroundScale.coerceIn(0.35f, 1.25f))
             .toInt().coerceAtLeast(1)
         val iconPlate = FixedIconArt.buildPlate(
             fixedVisualShape, plateSize, options.padBackground.toInt(), iconBack, options.fixedTintBlendMode,
+            options.glassIconMode, options.glassSpec,
         )
         val showcase = LinkedHashMap<String, Bitmap>()
         var fileCount: Int
@@ -126,13 +126,14 @@ class ThemeBuilder(private val context: Context) {
                 zip.putPng(ShapeAsset.FOLDER_ADD.fileName(), Bitmaps.png(Shapes.folderAdd(fixedVisualShape, NebulaSpec.ASSET_SIZE)))
                 step(context.getString(R.string.progress_shapes))
 
-                val clipSource = !options.fixedShape.isOriginal
+                val clipSource = !options.effectiveFixedShape.isOriginal
                 val dynamicTintColor = options.fixedTintColor?.toInt()
                 if (extras.calendar != null || options.generateMissingDynamicIcons) {
                     val art = DynamicIcons.loadCalendar(source, extras.calendar, dynamicTintColor, options.fixedTintStrength, options.fixedTintBlendMode)
                     val calendarStrip = DynamicIcons.calendarStrip(
                         art, fixedVisualShape, clipSource, options.padBackground.toInt(), iconBack, options.fixedTintBlendMode,
                         options.fixedComposition, options.fixedIconScale, options.fixedIconAlpha, options.fixedBackgroundScale,
+                        options.glassIconMode, options.glassSpec,
                     )
                     zip.putPng(ShapeAsset.DYNAMIC_CALENDAR.fileName(), Bitmaps.png(calendarStrip))
                     zip.putText(NebulaSpec.CALENDAR_INFO, ThemeXml.calendarInfo(DynamicIcons.calendarTextStyle(art)))
@@ -143,6 +144,7 @@ class ThemeBuilder(private val context: Context) {
                     val clockStrip = DynamicIcons.clockStrip(
                         art, fixedVisualShape, clipSource, dynamicTintColor, options.padBackground.toInt(), iconBack, options.fixedTintBlendMode,
                         options.fixedComposition, options.fixedIconScale, options.fixedIconAlpha, options.fixedBackgroundScale,
+                        options.glassIconMode, options.glassSpec,
                     )
                     zip.putPng(ShapeAsset.DYNAMIC_CLOCK.fileName(), Bitmaps.png(clockStrip))
                 }
@@ -257,7 +259,7 @@ class ThemeBuilder(private val context: Context) {
         val files = ArrayList<Pair<String, ByteArray>>()
         val flat = FixedIconArt.render(
             source = bitmap,
-            shape = if (DeviceIconId.isDeviceIcon(sourceId)) fallbackFixedShape else options.fixedShape,
+            shape = if (DeviceIconId.isDeviceIcon(sourceId)) fallbackFixedShape else options.effectiveFixedShape,
             composition = options.fixedComposition,
             iconScale = options.fixedIconScale,
             iconAlpha = options.fixedIconAlpha,
@@ -269,6 +271,8 @@ class ThemeBuilder(private val context: Context) {
             padColor = options.padBackground.toInt(),
             iconBack = iconBack,
             plate = plate,
+            glassIconMode = options.glassIconMode,
+            glassSpec = options.glassSpec,
         )
         val bytes = Bitmaps.png(flat)
         stems.forEach { files += "$it.png" to bytes }
@@ -283,9 +287,30 @@ class ThemeBuilder(private val context: Context) {
         zip: IconsZipWriter,
         options: BuildOptions,
         iconBack: Bitmap?,
-        fixedVisualShape: IconMaskShape,
+        fixedVisualShape: FixedIconShape,
     ) {
         val size = NebulaSpec.ASSET_SIZE
+        if (options.glassIconMode == GlassIconMode.XPOSED_LIVE) {
+            val transparent = Bitmaps.png(Bitmaps.square(size))
+            zip.putPng(NebulaSpec.BG_ICON_LIGHT, transparent)
+            zip.putPng(NebulaSpec.BG_ICON_DARK, transparent)
+            return
+        }
+        if (options.glassIconMode == GlassIconMode.BAKED_ZMTP) {
+            val plateSize = (size * options.fixedBackgroundScale.coerceIn(0.35f, 1.25f)).toInt().coerceAtLeast(1)
+            val shaped = FixedIconArt.buildPlate(
+                fixedVisualShape, plateSize, options.padBackground.toInt(), iconBack,
+                options.fixedTintBlendMode, options.glassIconMode, options.glassSpec,
+            )
+            val plate = Bitmaps.square(size)
+            val offset = (size - plateSize) / 2
+            android.graphics.Canvas(plate).drawBitmap(shaped, offset.toFloat(), offset.toFloat(), null)
+            shaped.recycle()
+            val bytes = Bitmaps.png(plate)
+            zip.putPng(NebulaSpec.BG_ICON_LIGHT, bytes)
+            zip.putPng(NebulaSpec.BG_ICON_DARK, bytes)
+            return
+        }
         if (!options.fixedShape.isOriginal) {
             // These are the only assets the launcher uses for apps absent from the icon pack.
             // Make their plate match the selected fixed outline and the background-size/tint controls.

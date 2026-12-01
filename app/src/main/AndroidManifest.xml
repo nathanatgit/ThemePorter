@@ -53,7 +53,9 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -61,16 +63,17 @@
             </intent-filter>
         </activity>
 
-        <activity
+        <!-- Keeps Vector module settings and lock-screen long-press intents working in the unified MainActivity. -->
+        <activity-alias
             android:name="dev.nebula.glass.ui.SettingsActivity"
-            android:configChanges="orientation|screenSize"
             android:exported="true"
-            android:label="@string/studio_app_name">
+            android:label="@string/studio_app_name"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
         <!-- SystemUI lock-screen editor and launcher widget menu save state here; callers are UID-verified. -->
         <provider

@@ -25,6 +25,7 @@ import com.nathanhanapps.nebulaThemePorter.core.IconPlan
 import com.nathanhanapps.nebulaThemePorter.core.IconPlanner
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconShape
 import com.nathanhanapps.nebulaThemePorter.core.FixedIconComposition
+import com.nathanhanapps.nebulaThemePorter.core.GlassIconMode
 import com.nathanhanapps.nebulaThemePorter.core.GradientMix
 import com.nathanhanapps.nebulaThemePorter.core.CurvePoint
 import com.nathanhanapps.nebulaThemePorter.core.GrayscaleCurve
@@ -35,6 +36,10 @@ import com.nathanhanapps.nebulaThemePorter.core.StockComponentIndex
 import com.nathanhanapps.nebulaThemePorter.core.ThemeMetadata
 import com.nathanhanapps.nebulaThemePorter.core.ZteSystemApp
 import com.nathanhanapps.nebulaThemePorter.core.ZteSystemApps
+import dev.nebula.glass.GlassIconSpec
+import dev.nebula.glass.GlobalStyle
+import dev.nebula.glass.StudioPalette
+import dev.nebula.glass.StudioPaletteSync
 import com.nathanhanapps.nebulaThemePorter.render.Bitmaps
 import com.nathanhanapps.nebulaThemePorter.render.DynamicIcons
 import com.nathanhanapps.nebulaThemePorter.render.PreviewRenderer
@@ -141,6 +146,8 @@ data class PorterState(
     /** Build straight after the source finishes loading - the gallery's Build shortcut, which has to wait for
      * the pack to be re-read before there is anything to build. */
     val pendingBuild: Boolean = false,
+    val pairGlassOnSave: Boolean = false,
+    val studioPalette: StudioPalette? = null,
 )
 
 class PorterViewModel(application: Application) : AndroidViewModel(application) {
@@ -182,6 +189,10 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
 
     /** How the currently loaded sources would be found again, main one first, carried into any save of this session. */
     private var sourceRefs: List<ProjectSource> = emptyList()
+
+    /** Optional Studio callbacks so :core-porter stays decoupled from Glass SettingsStore. */
+    var glassConfigProvider: (() -> String?)? = null
+    var onRestorePairedGlass: ((String) -> Unit)? = null
 
     init {
         refreshProjects()
@@ -320,6 +331,34 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
     fun setGenerateDynamic(value: Boolean) = updateOptions { it.copy(generateMissingDynamicIcons = value) }
     fun setGenerateMissingAppIcons(value: Boolean) = updateOptions { it.copy(generateMissingAppIcons = value) }
     fun setGeneratedIconOwnBackground(value: Boolean) = updateOptions { it.copy(generatedIconOwnBackground = value) }
+    fun setGlassIconMode(mode: GlassIconMode) = updateOptions { it.copy(glassIconMode = mode) }
+    fun updateGlassSpec(transform: (GlassIconSpec) -> GlassIconSpec) = updateOptions { it.copy(glassSpec = transform(it.glassSpec)) }
+    fun setPairGlassOnSave(enabled: Boolean) = mutableState.update { it.copy(pairGlassOnSave = enabled) }
+
+    fun syncFromStudioPalette(palette: StudioPalette) {
+        updateOptions { options ->
+            options.copy(
+                padBackground = palette.porterPadColor,
+                fixedTintColor = palette.porterGlyphTint,
+                glassSpec = palette.toGlassIconSpec(
+                    glowAngle = options.glassSpec.glowAngle,
+                    wallpaperBacked = options.glassSpec.wallpaperBacked,
+                ),
+            )
+        }
+    }
+
+    fun syncGlassSpecFromLiveLook(look: GlobalStyle, backingColor: Int? = null) {
+        updateOptions { options ->
+            options.copy(
+                glassSpec = GlassIconSpec.fromGlobalStyle(
+                    g = look,
+                    backingColor = backingColor ?: options.glassSpec.backingColor,
+                    wallpaperBacked = options.glassSpec.wallpaperBacked,
+                ),
+            )
+        }
+    }
 
     fun setGeneratedWallpaperMix(mix: GradientMix) = updateGeneratedWallpaper { it.copy(mix = mix) }
     fun setGeneratedWallpaperBlur(blur: Float) = updateGeneratedWallpaper { it.copy(blur = blur.coerceIn(0f, 1f)) }
@@ -701,8 +740,16 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
      * is left for the garbage collector rather than explicitly recycled on a cache miss, since it could still be
      * mid-draw on another thumbnail's in-flight render call when the key changes underneath it.
      */
-    private suspend fun thumbnailPlate(shape: FixedIconShape, backgroundSize: Int, padColor: Int, iconBack: Bitmap?, tintBlendMode: TintBlendMode): Bitmap {
-        val key = "$shape:$backgroundSize:$padColor:$tintBlendMode:${iconBack?.let { System.identityHashCode(it) } ?: 0}"
+    private suspend fun thumbnailPlate(
+        shape: FixedIconShape,
+        backgroundSize: Int,
+        padColor: Int,
+        iconBack: Bitmap?,
+        tintBlendMode: TintBlendMode,
+        glassIconMode: GlassIconMode,
+        glassSpec: GlassIconSpec,
+    ): Bitmap {
+        val key = "$shape:$backgroundSize:$padColor:$tintBlendMode:$glassIconMode:$glassSpec:${iconBack?.let { System.identityHashCode(it) } ?: 0}"
         thumbnailPlate?.takeIf { key == thumbnailPlateKey }?.let { return it }
         return thumbnailPlateLock.withLock {
             // Re-check under the lock. The preview tiles and every visible grid cell launch together and all
@@ -710,7 +757,7 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
             // copy of the identical plate - precisely the work this cache exists to avoid.
             thumbnailPlate?.takeIf { key == thumbnailPlateKey }
                 ?: withContext(Dispatchers.Default) {
-                    FixedIconArt.buildPlate(shape, backgroundSize, padColor, iconBack, tintBlendMode)
+                    FixedIconArt.buildPlate(shape, backgroundSize, padColor, iconBack, tintBlendMode, glassIconMode, glassSpec)
                 }.also {
                     thumbnailPlateKey = key
                     thumbnailPlate = it
@@ -742,7 +789,7 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
         ownBackground: Boolean = true,
         tintBlendMode: TintBlendMode = TintBlendMode.MULTIPLY,
     ): Bitmap? {
-        val shaped = fixedOptions?.takeUnless { it.fixedShape.isOriginal }
+        val shaped = fixedOptions?.takeUnless { it.effectiveFixedShape.isOriginal && it.glassIconMode == GlassIconMode.OFF }
         val isDeviceIcon = DeviceIconId.isDeviceIcon(imageId)
         val baseKey = if (isDeviceIcon) "$imageId|bg:$ownBackground" else imageId
         val cacheKey = buildString {
@@ -750,8 +797,9 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
             if (tintColor != null) append("|tint:$tintColor:$tintStrength:$tintBlendMode")
             if (!curve.isIdentity) append("|c:${curve.points}")
             if (shaped != null) {
-                append("|shape:${shaped.fixedShape}:${shaped.fixedComposition}:${shaped.fixedIconScale}:")
+                append("|shape:${shaped.effectiveFixedShape}:${shaped.fixedComposition}:${shaped.fixedIconScale}:")
                 append("${shaped.fixedIconAlpha}:${shaped.fixedBackgroundScale}:${shaped.padBackground}")
+                append("|glass:${shaped.glassIconMode}:${shaped.glassSpec}")
             }
         }
         synchronized(thumbnails) { thumbnails.get(cacheKey) }?.let { return it }
@@ -769,13 +817,15 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
         val curveLut = if (curve.isIdentity) null else curve.lut()
         val prepared = if (shaped != null) {
             val iconBack = thumbnailIconBack()
+            val effectiveShape = shaped.effectiveFixedShape
             val backgroundSize = (NebulaSpec.PREVIEW_ICON_SIZE * shaped.fixedBackgroundScale.coerceIn(0.35f, 1.25f)).toInt().coerceAtLeast(1)
-            val plate = shaped.fixedShape.takeUnless { it.isOriginal }
-                ?.let { thumbnailPlate(it, backgroundSize, shaped.padBackground.toInt(), iconBack, tintBlendMode) }
+            val plate = if (shaped.glassIconMode != GlassIconMode.XPOSED_LIVE && !effectiveShape.isOriginal) {
+                thumbnailPlate(effectiveShape, backgroundSize, shaped.padBackground.toInt(), iconBack, tintBlendMode, shaped.glassIconMode, shaped.glassSpec)
+            } else null
             withContext(Dispatchers.Default) {
                 FixedIconArt.render(
                     source = base,
-                    shape = shaped.fixedShape,
+                    shape = effectiveShape,
                     composition = shaped.fixedComposition,
                     iconScale = shaped.fixedIconScale,
                     iconAlpha = shaped.fixedIconAlpha,
@@ -788,6 +838,8 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
                     tintBlendMode = tintBlendMode,
                     size = NebulaSpec.PREVIEW_ICON_SIZE,
                     plate = plate,
+                    glassIconMode = shaped.glassIconMode,
+                    glassSpec = shaped.glassSpec,
                 )
             }
         } else {
@@ -827,10 +879,11 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
      * can produce, so they share its eviction budget instead of holding bitmaps alive on their own.
      */
     private fun dynamicPreviewKey(kind: String, options: BuildOptions, iconBack: Bitmap?): String = buildString {
-        append("@$kind|shape:${options.fixedShape}|tint:${options.fixedTintColor}:${options.fixedTintStrength}")
+        append("@$kind|shape:${options.effectiveFixedShape}|tint:${options.fixedTintColor}:${options.fixedTintStrength}")
         append(":${options.fixedTintBlendMode}|pad:${options.padBackground}|gen:${options.generateMissingDynamicIcons}")
         append("|comp:${options.fixedComposition}:${options.fixedIconScale}:${options.fixedIconAlpha}")
-        append(":${options.fixedBackgroundScale}|back:${iconBack?.let { System.identityHashCode(it) } ?: 0}")
+        append(":${options.fixedBackgroundScale}|glass:${options.glassIconMode}:${options.glassSpec}")
+        append("|back:${iconBack?.let { System.identityHashCode(it) } ?: 0}")
     }
 
     /**
@@ -849,9 +902,11 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
         synchronized(thumbnails) { thumbnails.get(cacheKey) }?.let { return it }
         return withContext(Dispatchers.Default) {
             val art = DynamicIcons.loadCalendar(active, active.extras.calendar, options.fixedTintColor?.toInt(), options.fixedTintStrength, options.fixedTintBlendMode)
+            val shape = options.effectiveFixedShape
             val strip = DynamicIcons.calendarStrip(
-                art, options.fixedShape, !options.fixedShape.isOriginal, options.padBackground.toInt(), iconBack, options.fixedTintBlendMode,
+                art, shape, !shape.isOriginal, options.padBackground.toInt(), iconBack, options.fixedTintBlendMode,
                 options.fixedComposition, options.fixedIconScale, options.fixedIconAlpha, options.fixedBackgroundScale,
+                options.glassIconMode, options.glassSpec,
             )
             val size = NebulaSpec.ASSET_SIZE
             Bitmap.createBitmap(strip, today * size, 0, size, size).also { strip.recycle() }
@@ -872,10 +927,12 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
         synchronized(thumbnails) { thumbnails.get(cacheKey) }?.let { return it }
         return withContext(Dispatchers.Default) {
             val art = DynamicIcons.loadClock(active, active.extras.clock, options.fixedTintColor?.toInt(), options.fixedTintStrength, options.fixedTintBlendMode)
+            val shape = options.effectiveFixedShape
             val strip = DynamicIcons.clockStrip(
-                art, options.fixedShape, !options.fixedShape.isOriginal, options.fixedTintColor?.toInt(),
+                art, shape, !shape.isOriginal, options.fixedTintColor?.toInt(),
                 options.padBackground.toInt(), iconBack, options.fixedTintBlendMode,
                 options.fixedComposition, options.fixedIconScale, options.fixedIconAlpha, options.fixedBackgroundScale,
+                options.glassIconMode, options.glassSpec,
             )
             val size = NebulaSpec.ASSET_SIZE
             val out = Bitmaps.square(size)
@@ -976,8 +1033,10 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
                             wallpaperName = restore.wallpaperName,
                             fixedBackgroundName = restore.fixedBackgroundName,
                             currentProjectId = restore.id,
+                            pairGlassOnSave = restore.glassConfigJson != null || restore.paletteSyncEnabled,
                         )
                     }
+                    restore.glassConfigJson?.let { onRestorePairedGlass?.invoke(it) }
                     outputNameEdited = restore.outputName.isNotBlank()
                 }
                 replan()
@@ -1087,6 +1146,8 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
                 selectedWallpaperId = current.selectedWallpaperId,
                 wallpaperName = current.wallpaperName,
                 fixedBackgroundName = current.fixedBackgroundName,
+                glassConfigJson = if (current.pairGlassOnSave) glassConfigProvider?.invoke() else null,
+                paletteSyncEnabled = current.pairGlassOnSave,
             )
             val preview = runCatching { projectPreview(current) }.getOrNull()
             withContext(Dispatchers.IO) {
@@ -1149,7 +1210,7 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
         val tiles = ids.mapNotNull { id ->
             thumbnail(
                 id, state.options.fixedTintColor?.toInt(), state.options.fixedTintStrength,
-                GrayscaleCurve(), state.options.takeUnless { it.fixedShape.isOriginal },
+                GrayscaleCurve(), state.options.takeUnless { it.effectiveFixedShape.isOriginal && it.glassIconMode == GlassIconMode.OFF },
                 state.options.generatedIconOwnBackground, state.options.fixedTintBlendMode,
             )
         }
@@ -1248,8 +1309,13 @@ class PorterViewModel(application: Application) : AndroidViewModel(application) 
                 }.getOrNull()
             } ?: return@launch
             val palette = withContext(Dispatchers.Default) { wallpaperPalette(bitmap) }
+            val studio = withContext(Dispatchers.Default) { StudioPaletteSync.fromBitmap(bitmap) }
             mutableState.update { current ->
-                if (current.wallpaperRevision == revision) current.copy(wallpaperPreview = bitmap, wallpaperPalette = palette) else current
+                if (current.wallpaperRevision == revision) current.copy(
+                    wallpaperPreview = bitmap,
+                    wallpaperPalette = palette,
+                    studioPalette = studio,
+                ) else current
             }
         }
     }
