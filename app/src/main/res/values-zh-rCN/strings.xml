@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="studio_app_name">星云主题工坊</string>
+    <string name="studio_app_name">星云Studio</string>
     <string name="tab_themes">主题工坊</string>
     <string name="tab_liquid_glass">液态玻璃</string>
     <string name="tab_apply_sync">全局生效</string>
@@ -52,7 +52,7 @@
     <string name="apply_paired_glass">应用玻璃</string>
 
     <string name="glass_settings_imported">玻璃配置已导入</string>
-    <string name="glass_settings_invalid">不是有效的 Nebula Theme Studio 配置</string>
+    <string name="glass_settings_invalid">不是有效的星云Studio配置</string>
     <string name="glass_restarted">已重启作用域应用</string>
     <string name="glass_restart_failed">重启失败：无法获取 root（su）</string>
 </resources>

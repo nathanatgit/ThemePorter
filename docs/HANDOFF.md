@@ -1,6 +1,20 @@
-# Nebula Theme Studio handoff
+# Nebula Theme Studio / 星云Studio Handoff
 
-Unified handoff for **Nebula Theme Studio** (`v2.0.0`, combining `nebulaColorize` + `nebulaThemePorter`). Start with `AGENTS.md` and `docs/MERGE_PLAN.md`. Per-surface engineering details, measurements and gotchas are in [LIQUID_GLASS_PORT.md](LIQUID_GLASS_PORT.md); `.zmtp` archive & icon naming contracts are in [NEBULA_THEME_FORMAT.md](NEBULA_THEME_FORMAT.md).
+Unified handoff for **Nebula Theme Studio** (Chinese display name: **星云Studio**, `v2.0.0`, combining `nebulaColorize` + `nebulaThemePorter`). Start with `AGENTS.md` and `docs/MERGE_PLAN.md`. Per-surface engineering details, measurements and gotchas are in [LIQUID_GLASS_PORT.md](LIQUID_GLASS_PORT.md); `.zmtp` archive & icon naming contracts are in [NEBULA_THEME_FORMAT.md](NEBULA_THEME_FORMAT.md).
+
+## Current Handoff State
+
+- **Git Branch:** `agent/nebula-theme-studio-plan` (local commits cleanly separate Phase 0, Phase 1, Stage 2 unified Compose/PaletteSync/Baked Glassify, Stage 3 live `LauncherIcons`/3-tab UI/restored icon, and `星云Studio` i18n handoff). Do not push until visual verification completes.
+- **Completed (`P0`–`P5`, `P6-2`, `P6-3`):**
+  - 4-module Gradle 9.5 + AGP 9.3.2 build (`:core-glass`, `:xposed-hooks`, `:core-porter`, `:app`) with R8 minification & resource shrinking (`app/proguard-rules.pro`, `res/raw/keep.xml`).
+  - Reorganized 3-tab Jetpack Compose Studio (**Themes** with 4-tab `Icons` / `Wallpaper` / `Apps` / `Export` editor, **Liquid Glass**, **Apply & Sync**), restored `nebulaColorize` 3D rainbow adaptive launcher icon (`ic_launcher_fg.png` + `ic_launcher_bg.xml`), and Chinese branding **星云Studio**.
+  - `StudioPaletteSync` (`:core-glass`) + paired `SavedProject` (`ProjectStore`).
+  - Dual-path **Glassify Icons** (`BAKED_ZMTP` offline frosted `.zmtp` plates + `XPOSED_LIVE` foreground glyphs + `LauncherIcons.kt` `Surface.APP_ICONS` hook).
+  - Automated gates passed: `.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon` (65 unit tests passed, 1 expected `StockThemeRegressionTest` skip), `apkanalyzer` confirmed all 13 `xposed_init` classes in R8 DEX, `NX733J` (`320146880841`) rootless install & launch verified crash-free.
+- **Remaining Visual Validation (`P4-2`, `P6-1`):**
+  - Visually check the **星云Studio** launcher icon and 3-tab UI on NX733J.
+  - Export and apply a **Baked Glass (.zmtp)** theme in `com.zte.beautify` to confirm fixed-PNG alpha translucency on Nubia's launcher (`P4-2`).
+  - Enable **星云Studio / Nebula Theme Studio** in Vector (and untick legacy `nebulaColorize`), tap **Restart apps** in **Apply & Sync**, and visually check live Liquid Glass surfaces + optional **App icons** (`P6-1`).
 
 ## Identity & Modules
 
@@ -56,4 +70,3 @@ adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.DUMP
   .\gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon
   ```
 - **Target device:** `320146880841` (`NX733J`). Remember to run `adb shell setprop log.tag I` before hook log capture (`NebulaGlass`) and **always restore** `adb shell setprop log.tag S` afterward.
-- **UI & Crash Safety:** Rootless `.MainActivity` and `SettingsActivity` alias verified crash-free on NX733J (`logcat -b crash` clean, `files/crash/` empty). Always visually confirm fixed-PNG alpha `.zmtp` rendering (`P4-2`) and live Vector hook surfaces (`P6-1`) after device installs.
