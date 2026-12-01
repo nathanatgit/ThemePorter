@@ -4,26 +4,62 @@ Unified handoff for **Nebula Theme Studio** (Chinese display name: **星云Studi
 
 ## Current Handoff State
 
-- **Git Branch:** `agent/nebula-theme-studio-plan` (local commits cleanly separate Phase 0, Phase 1, Stage 2 unified Compose/PaletteSync/Baked Glassify, Stage 3 live `LauncherIcons`/3-tab UI/restored icon, and `星云Studio` i18n handoff). Do not push until visual verification completes.
-- **Completed (`P0`–`P5`, `P6-2`, `P6-3`):**
-  - 4-module Gradle 9.5 + AGP 9.3.2 build (`:core-glass`, `:xposed-hooks`, `:core-porter`, `:app`) with R8 minification & resource shrinking (`app/proguard-rules.pro`, `res/raw/keep.xml`).
-  - Reorganized 3-tab Jetpack Compose Studio (**Themes** with 4-tab `Icons` / `Wallpaper` / `Apps` / `Export` editor, **Liquid Glass**, **Apply & Sync**), restored `nebulaColorize` 3D rainbow adaptive launcher icon (`ic_launcher_fg.png` + `ic_launcher_bg.xml`), and Chinese branding **星云Studio**.
-  - `StudioPaletteSync` (`:core-glass`) + paired `SavedProject` (`ProjectStore`).
-  - Dual-path **Glassify Icons** (`BAKED_ZMTP` offline frosted `.zmtp` plates + `XPOSED_LIVE` foreground glyphs + `LauncherIcons.kt` `Surface.APP_ICONS` hook).
-  - Automated gates passed: `.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon` (65 unit tests passed, 1 expected `StockThemeRegressionTest` skip), `apkanalyzer` confirmed all 13 `xposed_init` classes in R8 DEX, `NX733J` (`320146880841`) rootless install & launch verified crash-free.
-- **Remaining Visual Validation (`P4-2`, `P6-1`):**
-  - Visually check the **星云Studio** launcher icon and 3-tab UI on NX733J.
-  - Export and apply a **Baked Glass (.zmtp)** theme in `com.zte.beautify` to confirm fixed-PNG alpha translucency on Nubia's launcher (`P4-2`).
-  - Enable **星云Studio / Nebula Theme Studio** in Vector (and untick legacy `nebulaColorize`), tap **Restart apps** in **Apply & Sync**, and visually check live Liquid Glass surfaces + optional **App icons** (`P6-1`).
+- **Direction changed (2026-12-01, Phase R in `docs/MERGE_PLAN.md` Section 0):** the studio is now an **Xposed-powered NebulaAIOS UI reshaper**. The `.zmtp` builder/exporter, gradient wallpapers, `ProjectStore`, rootless mode and **Baked Glass** are removed; `:core-porter` only parses icon sources.
+- **Git Branch:** `agent/nebula-theme-studio-plan`. Phase R work is uncommitted in the working tree until the user reviews it.
+- **Done in code (R0–R7):**
+  - iOS-style home-screen icons, live in the launcher: **Default · Dark · Clear · Tinted** with **Auto / Light / Dark** tone and tint colour (`IconStyle` in `GlassConfig.icons`).
+  - Shared renderer `IconComposer` + pure `GlyphMath` (plate keying, Dark brand-colour glyphs, mono glyphs) in `:core-glass`; used by the app preview and the hook.
+  - Icon sources: installed icon pack, icon pack APK, MIUI/HyperOS `.mtz`, Nubia `.zmtp` file or `.zmtp` found in shared storage (`ZmtpSource`, `NubiaThemes`). `IconSetWriter` writes `files/iconsets/<id>/index.json` + PNGs keyed by exact `package/activity`; `ZteSystemApps` aliases map other ROMs' names onto NebulaAIOS system apps.
+  - `LauncherIcons.kt` rewritten (draw-time restyle, no icon-cache writes) + `IconRestyler.kt` (background render, LRU caches) + `IconEditor.kt` (in-launcher Liquid Glass sheet).
+  - New Compose hub: **Home** (status, icon hero, glass look, parts with switches, backup) → **App icons** page and per-part **glass look** pages. Material You dynamic colour.
+  - Gates: `testDebugUnitTest assembleDebug assembleRelease lintVitalRelease` pass (24 unit tests: 13 core-glass, 11 core-porter); all 13 `xposed_init` classes plus `IconEditor`/`IconRestyler`/`LayoutProvider` present in the release DEX.
+- **NX733J results (R8, 2026-12-01):** hooks, editor (Nubia edit-mode **图标** button and the app button), all four appearances, icon-pack import and Cancel/Done verified on device; crash buffer clean. Measured paging (other glass parts on): Default p50 32 / p90 42 ms, 5.8 % janky, 422 MB PSS; Clear p50 34 / p90 53 ms, 11.6 % janky, 466 MB PSS.
+- **Device facts learned:** launcher icon bitmaps are 149 px with the icon at px 36–112 (`IconComposer.contentBox` frames everything); empty-workspace long-press opens Nubia's edit mode (`com.android.launcher3.menu.MenuContainer`), not `OptionsPopupView`; Vector keeps the module prefs at `/data/misc/<uuid>/prefs/com.nathanhanapps.nebulathemestudio/glass.xml`.
+- **iOS 26 look (R9):** `IconComposer` bakes the whole look into each icon bitmap (veil, glyph shading, Liquid Glass bezel), so folders and previews need no live glass; only workspace and dock icons outside folders get the live frosted lens. Stock icons use their real adaptive layers (read from the app's raw resources in the launcher process); icon-pack icons go through `IconSegmenter` when "Separate artwork from background" is on (default).
+- **Launcher gotchas found (R9):** Nubia snapshots icons into new bitmaps with a software canvas for folder previews and registers them as icons again; never draw styled art into a non-hardware canvas. Icon views inside Nubia's large folders report the workspace display but are scaled; never put the live lens on views with a folder ancestor.
+- **Later rounds (R9–R11):** iOS 26 icon look, icon shape & size, `docs/seenbugs.md` fixes, live display-capture lens for the shade and control centre, dock editor, and the lock-screen round below. Per-round details and measurements are in the `R9`–`R11` rows of `docs/MERGE_PLAN.md`.
+- **Still open:** `.mtz` / `.zmtp` imports, where the Themes app stores downloaded themes, Clear jank budget, app preview (blank Phone icon, peach Clear plates).
+
+### Lock screen session (2026-12-02, R11 round 7) — uncommitted
+
+Four user reports, all on the NX733J lock screen. Installed build: `assembleDebug` + `testDebugUnitTest` pass, `git diff --check` clean, crash buffer empty after every SystemUI restart.
+
+| Report | Cause | Fix (file) | Device status |
+|---|---|---|---|
+| Clock edge looks rigid / embossed (浮雕), ignores the glass look | Text lens drew a constant 0.22 hairline + 0.08 rim floor all round every digit, plus an inner shadow on the side away from the light; the look's outline ring was never drawn for text | `GlassText.kt` shader: rim and hairline follow the light lobes like `GlassLensRenderer`; `innerShadow = 0`. `GlassTextHost.drawShape` draws `GlassOutline` around the clock path when the look's outline > 0 | Seen flat (no emboss) on device |
+| Thin clock "9" fills in | Boldness thinning uses `Path.op` (result meant for even-odd, contours unordered); it was appended to a path filled with the font's rule | `ClockFace.shape`: each glyph is unioned into the output (`out.op(glyph, UNION)`) so every glyph keeps its own fill | **Not yet seen** — needs a thin clock showing a 9 |
+| Glass shows an old picture after swipe-left gallery pick | The swipe-left gallery (lock magazine) does **not** set the wallpaper: `wallpaper_lock` keeps its mtime. Pictures are `ImageView`s in SystemUI's own plugin `/data/user_de/0/com.android.systemui/files/MFVKeyguardPlayer.apk`, class `com.zte.mfvkeyguard.lockView.CustomImageView` (`analysis/work/MFVKeyguard_MFV` has a different package, `com.zte.lockscreen.base.lockView`) | `KeyguardText` hooks `ImageView.setImageDrawable` and registers views whose class ends in `.lockView.CustomImageView`; `WallpaperBackdrop.trackScene` / `drawScenes` (lock backdrop only) draws every visible page at its screen position, image matrix and effective alpha on top of the wallpaper, and a pre-draw check calls `changed()` once per frame when a page moves, fades or changes picture, so all lock glass re-records live | Confirmed: clock and cards refract the picked picture |
+| Stacked notification flickers on refresh | On a refresh the card behind was drawn for one frame with stock Z / scale / alpha, i.e. on top of the front card. Nubia's stack animator sets these directly on the view, outside `ViewState.applyToView` (which was already re-applied) | `LockArrange.kt`: `DeckLock` pins decked rows at `View.setTranslationZ / setScaleX / setScaleY / setAlpha` (front cards: Z only, so swipe-dismiss still animates; peeking cards: all four). Our own writes pass through `DeckLock.writing { }` (wraps `arrange()` and `reapplyDeck`) | Fixed: 40 s capture, 3,173 stock writes pinned, 0 flicker frames (was ~1 per 10–15 s) |
+
+**Not checked after the `DeckLock` change:** unlock animation, pulling the shade over the lock screen, unfolding the stack, swiping a card away. If any of them sticks, a pin is outliving the deck: check that `restoreStackedCards` / `unpin` ran (`decktrace restore…` lines).
+
+**Diagnostics added:** `adb shell setprop debug.nebula.decktrace 1` now also logs `decktrace restore` / `restoreAll` and `decktrace pin <setter> stock=… -> deck=…`; `debug.nebula.blurtrace 1` logs per-card glass paths (`skip covered`, `skip hidden`). Always reset both to 0 and `log.tag S` afterwards.
+
+**Measurement method used (docs/FLICKER_PLAYBOOK.md):** `screenrecord` 40 s, then per-frame `signalstats` YAVG on the peek strip (`crop=1000:40:110:1765`) and the card (`crop=1000:120:110:1640`) for the stack position in these runs; a flicker is a ±2 jump that returns on the next frame. Card y positions move with the lock layout, so re-pick regions from a screenshot first.
+
+**User direction from this session:** the user wants lock glass rendered live, not from cached pictures. Display/layer capture (as used for notification and control-centre panels) cannot help here: the magazine, clock and cards are views in the same `NotificationShade` window, so capturing that layer includes the glass itself, and capturing below it only gets the wallpaper. An offered next step, not started: draw the magazine container's own RenderNode by reference instead of page bitmaps (picks up Nubia's parallax/fades; guard against glass inside that subtree; SurfaceView video pages stay invisible either way).
+
+**Next steps:** (1) watch a thin-weight clock showing 9; (2) run the four interaction checks above; (3) decide on the RenderNode magazine path; (4) commit when the user has reviewed (only on this branch; never stage `docs/screenshots/`, `docs/reference/`, `analysis/`).
+
+### Phase R device checklist (R8)
+
+1. `adb shell setprop log.tag I`, open the launcher, and check `logcat -s NebulaGlass` for
+   `icons: setIcon=true fbd=… drawInternal=… info=… bitmap=… paint=…` and `icons: options menu …`. Any `null` there means a signature lookup failed; nothing else in the icon feature will run. Restore `log.tag S` afterwards.
+2. Long-press an empty spot on the home screen → **Home screen icons** row → editor sheet. Try all four appearances, tone, and tint drags; Cancel must restore, Done must persist across a launcher restart.
+3. App → **App icons** → **Edit on home screen** must open the same sheet (broadcast `com.nathanhanapps.nebulathemestudio.EDIT_ICONS`, signature permission).
+4. Import one source of each kind; icons from the source must replace the stock ones (folder previews and drag included). Compare icon size against stock icons: Launcher3 normally shrinks icons to leave room for shadows, so full-bleed source icons may look slightly larger. If they do, add an inset in `IconSetWriter`.
+5. Clear: refractive plates on workspace and dock, `GlassSkin` plates in folders; `dumpsys gfxinfo com.zte.mifavor.launcher` while paging (compare with Default).
+6. `logcat -b crash` clean; launcher memory (`dumpsys meminfo com.zte.mifavor.launcher`) not grown by more than ~40 MB with a source active.
+7. Find where the Themes app keeps downloaded `.zmtp` files; add that folder to `NubiaThemes.roots` if it is readable with all-files access.
 
 ## Identity & Modules
 
 - **Application ID:** `com.nathanhanapps.nebulathemestudio` (offline, zero `INTERNET` permission, R8-minified + resource-shrunk release).
 - **Root Gradle 9.5 + AGP 9.3.2 (4 modules):**
-  - `:core-glass` (`dev.nebula.glass.*`): Pure Android SDK + AGSL optical renderer, `GlassSettings`, `Looks`, `StudioPaletteSync`, `GlassIconPlate`.
+  - `:core-glass` (`dev.nebula.glass.*`): Pure Android SDK + AGSL optical renderer, `GlassSettings`, `Looks`, `StudioPaletteSync`, `IconStyle`, `IconComposer`, `GlyphMath`.
   - `:xposed-hooks` (`dev.nebula.glass.hook.*`): Xposed `IXposedHookLoadPackage` hooks (`compileOnly xposed:api:82`).
-  - `:core-porter` (`com.nathanhanapps.nebulaThemePorter.*`): `.zmtp` / `.mtz` parser, `IconPlanner`, `FixedIconArt` (Baked & Live Glassify), `ThemeBuilder`, `ProjectStore`.
-  - `:app` (`com.nathanhanapps.nebulathemestudio.*`): Unified Jetpack Compose + Material 3 3-tab Studio (**Themes** / **Liquid Glass** / **Apply & Sync**), `AndroidView` hosts (`PreviewStage`, `InkPicker`), `SettingsStore`, `LayoutProvider` (`com.nathanhanapps.nebulathemestudio.layout`), `assets/xposed_init`, and legacy `nebulaColorize` adaptive launcher icon.
+  - `:core-porter` (`com.nathanhanapps.nebulaThemePorter.*`): icon source parsers (`IconPackSource`, `MtzSource`, `ZmtpSource`), `ZteSystemApps` aliases, `IconSetWriter`.
+  - `:app` (`com.nathanhanapps.nebulathemestudio.*`): Compose + Material 3 settings hub (**Home** → **App icons** / glass look per part), `AndroidView` hosts (`PreviewStage`, `InkPicker`), `SettingsStore`, `LayoutProvider` (`com.nathanhanapps.nebulathemestudio.layout`: lock layout, widget and icon-style saves; read-only `iconset/` files for the launcher), `assets/xposed_init`.
 
 ## Surfaces (`Surface.*`)
 
@@ -31,18 +67,19 @@ The Vector scope in `app/src/main/res/values/scope.xml` (`tools:keep="@array/sco
 
 | Surface (`Surface.*`) | Host class | Hook | Default |
 | --- | --- | --- | --- |
-| App icons `APP_ICONS` | `BubbleTextView` (`0` workspace, `2` open folder, `5` hotseat) | `LauncherIcons.kt` | off (`LensGlass` over `sharedBlurred`, or `GlassSkin` featherweight toggle) |
+| App icons (`GlassConfig.icons`; `APP_ICONS` is the Clear plate's look) | `BubbleTextView.setIcon`, `FastBitmapDrawable` `drawInternal(Canvas, Rect)` (found by signature), `OptionsPopupView` options list | `LauncherIcons.kt`, `IconRestyler.kt`, `IconEditor.kt` | Default (stock). Clear plates: `LensGlass` over `sharedBlurred` on workspace/dock; folders, previews and drag get an icon-shaped rim glow only (no glass) |
 | Folder tiles `FOLDER` | `TransformFolderIcon` / `X1.a` | `LauncherFolders.kt` | on |
 | Long-press menu `POPUP` | `PopupContainerWithArrow` | `LauncherPopup.kt` | on, `native` shapes |
 | Dock `DOCK` | `Hotseat` | `LauncherDock.kt` | off |
 | Home clock widget `HOME_CLOCK` | `appwidget_text_time_mfvclr` / `_day_week_mfvclr` | `LauncherClock.kt` | on |
 | App widgets `HOME_WIDGET` | `AppWidgetHostView` (`launcher3.widget.U`) | `LauncherWidgets.kt` | on |
 | Widget board `WIDGET_BOARD` | `miboard` `contents.*Card` | `BoardGlass.kt` | on |
-| Lock clock/date/lunar `LOCK_CLOCK` | `clock_view`, `date_view`, `lunar_date_widget_horiz` | `KeyguardText.kt` | on |
+| Lock clock/date/lunar `LOCK_CLOCK` | `clock_view`, `date_view`, `lunar_date_widget_horiz` | `KeyguardText.kt`, `LockClock.kt` (resized clock), `LockArrange.kt` / `LockEditor.kt` (layout) | on |
 | Lock widgets `LOCK_WIDGET` | `#widget_background` | `KeyguardGlass.kt` | on |
 | Lock shortcuts `LOCK_SHORTCUT` | `KeyguardAffordanceView` | `KeyguardGlass.kt` | on |
-| Notification cards `NOTIFICATION` | `NotificationBackgroundView` | `SystemUiPanels.kt` | on |
-| Control centre `CONTROL_CENTER` | `QSTileView*`, `QSDetail`, shade media panel | `SystemUiPanels.kt` | on |
+| Lock cards & player `LOCK_CARD` | `NotificationBackgroundView` on the keyguard, `NotificationMediaPanel` | `SystemUiPanels.kt` (lens over the lock scene), `LockArrange.kt` (iOS deck, `DeckLock` pins) | on |
+| Notification cards `NOTIFICATION` | `NotificationBackgroundView` | `SystemUiPanels.kt` (lens over a live display capture while a panel is open; frosted skin as fallback / heads-up) | on |
+| Control centre `CONTROL_CENTER` | `QSTileView*`, `QSDetail`, shade media panel | `SystemUiPanels.kt` (same display-capture lens) | on |
 
 *Trace hooks (`LauncherTrace`, `KeyguardTrace`, `BoardTrace`) remain in `:xposed-hooks` source for manual debugging and are omitted from `app/src/main/assets/xposed_init` for release.*
 
@@ -52,7 +89,6 @@ The Vector scope in `app/src/main/res/values/scope.xml` (`tools:keep="@array/sco
 - `SettingsActivity` `<activity-alias>` preserves Vector's `MODULE_SETTINGS` and SystemUI lock-editor jump into **Liquid Glass**.
 - Shell debug overrides (require `DUMP`):
 ```powershell
-adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.ICONS        --es mode glass|skin|stock|settings
 adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.DOCK         --es mode glass|raw|off|settings
 adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.FOLDER       --es mode glass|stock
 adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.POPUP        --es mode glass|stock --es style native|pill

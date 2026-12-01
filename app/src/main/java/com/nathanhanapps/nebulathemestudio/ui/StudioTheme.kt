@@ -85,7 +85,12 @@ private val StudioTypography = Typography(
 
 @Composable
 fun StudioTheme(content: @Composable () -> Unit) {
-    val colors = if (isSystemInDarkTheme()) DarkColors else LightColors
+    val dark = isSystemInDarkTheme()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Material You from the wallpaper, so the studio matches the phone it is reshaping.
+    val colors = runCatching {
+        if (dark) androidx.compose.material3.dynamicDarkColorScheme(context) else androidx.compose.material3.dynamicLightColorScheme(context)
+    }.getOrElse { if (dark) DarkColors else LightColors }
     MaterialTheme(
         colorScheme = colors,
         typography = StudioTypography,

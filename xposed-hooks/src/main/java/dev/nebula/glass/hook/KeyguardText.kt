@@ -85,7 +85,26 @@ class KeyguardText : IXposedHookLoadPackage {
         } catch (t: Throwable) {
             Log.e(TAG, "keyguard text hook failed", t)
         }
+        // Nubia's lock-screen magazine (swipe left) shows pictures over the lock wallpaper without setting
+        // it: hand its page views to the lock backdrop so every lock glass refracts the picture on screen.
+        try {
+            XposedHelpers.findAndHookMethod(android.widget.ImageView::class.java, "setImageDrawable",
+                android.graphics.drawable.Drawable::class.java, object : XC_MethodHook() {
+                    override fun afterHookedMethod(p: MethodHookParam) {
+                        val v = p.thisObject as android.widget.ImageView
+                        if (!v.javaClass.name.endsWith(MAGAZINE_VIEW)) return
+                        try {
+                            WallpaperBackdrop.sharedLock(v.context).trackScene(v)
+                            if (tracked.add(v)) Log.i(TAG, "lock magazine page tracked (${tracked.size})")
+                        } catch (t: Throwable) { Log.e(TAG, "lock magazine", t) }
+                    }
+                })
+        } catch (t: Throwable) {
+            Log.e(TAG, "lock magazine hook failed", t)
+        }
     }
+
+    private val tracked: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
 
     private fun isTarget(tv: TextView): Boolean {
         checked[tv]?.let { return it }
@@ -161,6 +180,8 @@ class KeyguardText : IXposedHookLoadPackage {
         private var installed = false
         private const val SYSTEMUI = "com.android.systemui"
         const val SWITCH = "${GlassSettings.PKG}.KEYGUARDTEXT"
+        /** `com.zte.mfvkeyguard.lockView` in SystemUI's MFVKeyguardPlayer plugin, `com.zte.lockscreen.base.lockView` in the stand-alone app. */
+        private const val MAGAZINE_VIEW = ".lockView.CustomImageView"
         private val IDS = setOf(
             "clock_view", "date_view", "lunar_date_widget_horiz", "lunar_date_widget", "owner_info",
             "hours", "minute", "month", "day", "clock_hour_view", "clock_minute_view",

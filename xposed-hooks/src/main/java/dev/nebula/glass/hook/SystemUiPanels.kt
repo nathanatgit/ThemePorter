@@ -264,7 +264,10 @@ class SystemUiPanels : IXposedHookLoadPackage {
         if (!PANEL_SKIN_DRAW) return false
         val surface = cardSurface(Surface.NOTIFICATION, v)
         val st = withCardCorner(GlassSettings[surface, night(v)], surface)
-        if (!st.enabled || reducedTransparency(v)) { dropBlur(v); return false }
+        if (!st.enabled || reducedTransparency(v)) { dropBlur(v); matchRowShadow(v, false); return false }
+        // Translucent glass shows the row's drop shadow through it as a dark band along the lower edge and corners,
+        // whatever the corner (the outline never matches the glass exactly: clipping, lock-card lens, overrides).
+        matchRowShadow(v, true)
         if (!settingsAttached) { settingsAttached = true; HookSettings.attach(v.context); followLockState(v.context) }
         // A row has two background views (normal and dimmed); the invisible one must not paint a second glass.
         if (v.alpha < 0.02f || v.visibility != View.VISIBLE) { traceLog(v) { "skip hidden a=${v.alpha} vis=${v.visibility}" }; return true }
@@ -301,6 +304,30 @@ class SystemUiPanels : IXposedHookLoadPackage {
             c.restoreToCount(save)
         }
         return true
+    }
+
+    /** Stock (ambient, spot) shadow colours of rows whose shadow was hidden, restored when the override goes. */
+    private val stockShadows = WeakHashMap<View, Pair<Int, Int>>()
+
+    /**
+     * A row casts its elevation shadow from Nubia's outline. Through translucent glass it showed as black edges
+     * (heads-up cards with a corner override, lock-screen cards with Nubia's corner). Glass cards need no drop
+     * shadow: hidden while card glass is on, Nubia's colours restored when it is off.
+     */
+    private fun matchRowShadow(v: View, hide: Boolean) {
+        val row = stackRowOf(v) ?: (v.parent as? View) ?: return
+        if (hide) {
+            if (row !in stockShadows) {
+                stockShadows[row] = row.outlineAmbientShadowColor to row.outlineSpotShadowColor
+                row.outlineAmbientShadowColor = Color.TRANSPARENT
+                row.outlineSpotShadowColor = Color.TRANSPARENT
+            }
+        } else {
+            stockShadows.remove(row)?.let { (ambient, spot) ->
+                row.outlineAmbientShadowColor = ambient
+                row.outlineSpotShadowColor = spot
+            }
+        }
     }
 
     /** Height the row really shows: its own getActualHeight, which a background view reports as -1 while collapsed. */
@@ -355,6 +382,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
                             if (blurSeen.add(key)) Log.i(TAG, "panel blur ${surface.key} radius=$radius argb=#${Integer.toHexString(argb)}")
                             val t = p.thisObject as android.view.SurfaceControl.Transaction
                             val window = p.args[0] as android.view.SurfaceControl
+                            panelSurfaces[if (surface == Surface.CONTROL_CENTER) CC_WINDOW else SHADE_WINDOW] = window
                             setWindowOpen(if (surface == Surface.CONTROL_CENTER) CC_WINDOW else SHADE_WINDOW, radius > 0 || (argb ushr 24) > 0)
                             if (!st.enabled) {
                                 dim.set(t, window, surface, 0f)
@@ -457,8 +485,10 @@ class SystemUiPanels : IXposedHookLoadPackage {
             stockOutlines.remove(container)?.let { (provider, clip) ->
                 container.outlineProvider = provider; container.clipToOutline = clip
             }
+            matchRowShadow(v, false)
             return false
         }
+        matchRowShadow(v, true)
         val dp = v.resources.displayMetrics.density
         // Visible part = the container's box, in this view's coordinates, on both axes (the panel is
         // wider and taller than the container that clips it, so square corners were being cut off).
@@ -570,6 +600,11 @@ class SystemUiPanels : IXposedHookLoadPackage {
         if (surface == Surface.LOCK_CARD && withBlur && drawLockCardLens(host, c, r, radii, st, body, dp)) {
             return
         }
+        if ((surface == Surface.NOTIFICATION || surface == Surface.CONTROL_CENTER) && withBlur &&
+            drawPanelLens(host, c, r, radii, surface, st, body, dp)) {
+            dropBlur(host)
+            return
+        }
         // Without the dim layer the scrim is in the window, and a blur region would be dimmed twice.
         if (withBlur && dim.available) liveBlur(host, c, r, radii, st.blurPx(Looks.PANEL_CARD_BLUR_PX), Looks.panelSaturation(st))
         val rot = host.rotation
@@ -582,6 +617,243 @@ class SystemUiPanels : IXposedHookLoadPackage {
             skin.drawPanel(c, r, radii, body, Looks.specular(surface) * st.glow, dp, st.edgeRgb, st.glowRgb, lx, ly)
         } else {
             skin.drawPanel(c, r, radii, body, Looks.specular(surface) * st.glow, dp, st)
+        }
+    }
+
+    // ---- Refractive lens on notification cards and control-centre tiles, over the home screen ----
+
+    private val panelLenses = WeakHashMap<View, LensGlass>()
+    private val panelLensRadii = WeakHashMap<View, FloatArray>()
+    private val panelLensAt = WeakHashMap<View, Long>()
+    private val watchedPanelRoots = WeakHashMap<View, Boolean>()
+    private var panelBackdrop: PanelBackdrop? = null
+    /** Per window (shade / control centre): is the home screen behind it? Checked once each time it opens. */
+    private val homeBehind = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * What the panel shows behind its cards over the home screen: the pre-blurred home wallpaper under the panel's
+     * dim, the backdrop dock, folders and widgets use. Not attached; drawn into each card's lens.
+     */
+    @android.annotation.SuppressLint("ViewConstructor")
+    private class PanelBackdrop(ctx: android.content.Context) : View(ctx) {
+        var veil = 0
+        private val paint = android.graphics.Paint()
+
+        fun layoutTo(w: Int, h: Int) {
+            if (w == width && h == height) return
+            measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+            layout(0, 0, w, h)
+        }
+
+        var capture: android.graphics.Bitmap? = null
+        var blur: PanelBlur? = null
+
+        override fun onDraw(c: Canvas) {
+            val b = blur
+            if (capture != null && b != null && b.w > 0 && c.isHardwareAccelerated) {
+                val save = c.save()
+                c.scale(width / b.w.toFloat(), height / b.h.toFloat())
+                c.drawRenderNode(b.node)
+                c.restoreToCount(save)
+            } else {
+                val wp = WallpaperBackdrop.sharedBlurred(context)
+                wp.layoutTo(width, height)
+                wp.draw(c)
+            }
+            if ((veil ushr 24) > 0) { paint.color = veil; c.drawPaint(paint) }
+        }
+    }
+
+    // ---- What is behind the shade / control centre, for their cards' lens ----
+
+    /** The panels' window surfaces, from the blur call: left out of the capture so only what is behind remains. */
+    private val panelSurfaces = java.util.concurrent.ConcurrentHashMap<String, android.view.SurfaceControl>()
+    /** The display under the open panels, shrunk and blurred once; null while closed or when capture failed. */
+    @Volatile private var panelCapture: android.graphics.Bitmap? = null
+    @Volatile private var captureGen = 0
+    private var captureFailed = false
+    private val captureExec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "NebulaCapture") }
+
+    /**
+     * While a panel is open, keep capturing the display without the panel windows (SystemUI may, it takes the
+     * screenshots), so the cards refract the live app or home screen behind them, the way the lock cards refract the
+     * lock screen. One capture at a time, off the main thread, aiming at [CAPTURE_INTERVAL_MS] (60 Hz): the next one
+     * starts only after the last was delivered, so a slow frame lowers the rate instead of queueing work. Each capture
+     * is quarter size and blurred once on the CPU, so no card runs a GPU blur.
+     */
+    private fun captureBehindPanels() {
+        if (captureFailed) return
+        val gen = ++captureGen
+        // Let the window manager settle the panel's first frame before capturing under it.
+        main.postDelayed({ captureLoop(gen) }, CAPTURE_DELAY_MS)
+    }
+
+    private fun captureLoop(gen: Int) {
+        if (gen != captureGen || captureFailed || windowsOpen.values.none { it }) return
+        val excludes = panelSurfaces.values.filter { it.isValid }.toTypedArray()
+        if (excludes.isEmpty()) return
+        val started = SystemClock.uptimeMillis()
+        captureExec.execute {
+            val t0 = SystemClock.elapsedRealtimeNanos()
+            val out = try { captureDisplay(excludes) } catch (t: Throwable) {
+                if (!captureFailed) Log.w(TAG, "panel capture unavailable, cards fall back to the wallpaper", t)
+                captureFailed = true
+                null
+            }
+            noteCaptureTime((SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000f)
+            main.post {
+                if (gen != captureGen || windowsOpen.values.none { it }) return@post
+                // Never recycled here: the render thread may still draw the previous capture; the GC frees it.
+                panelCapture = out
+                if (out != null) {
+                    panelBlur.update(out, CAPTURE_BLUR_PX * CAPTURE_SCALE * GlassSettings[Surface.NOTIFICATION].blur / 100f)
+                    redrawCards()
+                }
+                val wait = (CAPTURE_INTERVAL_MS - (SystemClock.uptimeMillis() - started)).coerceAtLeast(0L)
+                main.postDelayed({ captureLoop(gen) }, wait)
+            }
+        }
+    }
+
+    private var captureCount = 0
+    private var captureMsSum = 0f
+
+    /** Logs the average capture + blur time every 120 captures (about 2 s at 60 Hz). */
+    private fun noteCaptureTime(ms: Float) {
+        captureCount++
+        captureMsSum += ms
+        if (captureCount >= 120) {
+            Log.i(TAG, "panel capture avg %.1f ms over %d".format(captureMsSum / captureCount, captureCount))
+            captureCount = 0
+            captureMsSum = 0f
+        }
+    }
+
+    // Cached for the capture loop: the display token and the hidden ScreenCapture calls.
+    private var captureToken: android.os.IBinder? = null
+    private var builderCtor: java.lang.reflect.Constructor<*>? = null
+    private var setExcludes: Method? = null
+    private var setScale: Method? = null
+    private var buildArgs: Method? = null
+    private var captureCall: Method? = null
+    private var asBitmap: Method? = null
+
+    private fun captureDisplay(excludes: Array<android.view.SurfaceControl>): android.graphics.Bitmap? {
+        val token = captureToken ?: run {
+            val app = android.app.AndroidAppHelper.currentApplication() ?: return null
+            val dm = app.getSystemService(android.hardware.display.DisplayManager::class.java) ?: return null
+            (android.hardware.display.DisplayManager::class.java.getMethod("getDisplayToken", Int::class.javaPrimitiveType)
+                .invoke(dm, android.view.Display.DEFAULT_DISPLAY) as? android.os.IBinder)?.also { captureToken = it } ?: return null
+        }
+        if (builderCtor == null) {
+            val builderCls = Class.forName("android.window.ScreenCapture\$DisplayCaptureArgs\$Builder")
+            val baseCls = Class.forName("android.window.ScreenCapture\$CaptureArgs\$Builder")
+            val argsCls = Class.forName("android.window.ScreenCapture\$DisplayCaptureArgs")
+            setExcludes = baseCls.getMethod("setExcludeLayers", Array<android.view.SurfaceControl>::class.java)
+            setScale = baseCls.getMethod("setFrameScale", Float::class.javaPrimitiveType)
+            buildArgs = builderCls.declaredMethods.first { it.name == "build" && it.returnType == argsCls }
+            captureCall = Class.forName("android.window.ScreenCapture").getMethod("captureDisplay", argsCls)
+            builderCtor = builderCls.getConstructor(android.os.IBinder::class.java)
+        }
+        val b = builderCtor!!.newInstance(token)
+        setExcludes!!.invoke(b, excludes)
+        setScale!!.invoke(b, CAPTURE_SCALE)
+        val shot = captureCall!!.invoke(null, buildArgs!!.invoke(b)) ?: return null
+        val getBitmap = asBitmap ?: shot.javaClass.getMethod("asBitmap").also { asBitmap = it }
+        // A hardware bitmap over the capture's buffer: drawn and blurred on the GPU ([panelBlur]), never copied.
+        return getBitmap.invoke(shot) as? android.graphics.Bitmap
+    }
+
+    /**
+     * The latest capture in a render node that blurs it on the GPU once (at capture size, so the blur is small),
+     * shared by every card's lens backdrop. Main thread.
+     */
+    private class PanelBlur {
+        val node = android.graphics.RenderNode("nebulaPanelCapture")
+        var w = 0
+        var h = 0
+        private var radius = -1f
+
+        fun update(b: android.graphics.Bitmap, radiusPx: Float) {
+            w = b.width; h = b.height
+            node.setPosition(0, 0, w, h)
+            val c = node.beginRecording(w, h)
+            try { c.drawBitmap(b, 0f, 0f, null) } finally { node.endRecording() }
+            if (radiusPx != radius) {
+                radius = radiusPx
+                node.setRenderEffect(if (radiusPx > 0.5f)
+                    android.graphics.RenderEffect.createBlurEffect(radiusPx, radiusPx, android.graphics.Shader.TileMode.CLAMP) else null)
+            }
+        }
+    }
+
+    private val panelBlur = PanelBlur()
+
+    /**
+     * The lock cards' lens for the shade and control centre. Only over the home screen: their window blur shows
+     * whatever is behind, and SystemUI can sample the wallpaper but not another app's window, so over an app (and
+     * for heads-up cards) the frosted skin stays. The wallpaper is pre-blurred once, so no card runs a GPU blur.
+     */
+    private fun drawPanelLens(host: View, c: Canvas, r: RectF, radii: FloatArray, surface: Surface, st: GlassStyle, body: Int, dp: Float): Boolean {
+        if (!c.isHardwareAccelerated || kotlin.math.abs(host.rotation) > 1f) return false
+        val window = if (surface == Surface.CONTROL_CENTER) CC_WINDOW else SHADE_WINDOW
+        if (!windowOpen(window) || isLocked(host)) return false
+        val cap = panelCapture?.takeIf { !it.isRecycled }
+        if (cap == null) {
+            val home = homeBehind[window] ?: topIsLauncher(host.context).also { homeBehind[window] = it }
+            if (!home) return false
+            val wp = WallpaperBackdrop.sharedBlurred(host.context)
+            if (wp.isLive || wp.bitmap == null) return false
+        }
+        val root = host.rootView ?: return false
+        if (root.width <= 0 || root.height <= 0) return false
+        val back = panelBackdrop ?: PanelBackdrop(host.context.applicationContext).also {
+            panelBackdrop = it
+            WallpaperBackdrop.sharedBlurred(host.context).addListener { redrawCards() }
+        }
+        back.layoutTo(root.width, root.height)
+        back.capture = cap
+        back.blur = panelBlur
+        back.veil = Color.argb((Looks.panelDim(surface, st) * 255).toInt(), 0, 0, 0)
+        watchPanelLenses(root)
+        host.getLocationOnScreen(hostAt)
+        panelLensAt[host] = (hostAt[0].toLong() shl 32) or (hostAt[1].toLong() and 0xffffffffL)
+
+        val night = night(host)
+        val lens = panelLenses.getOrPut(host) { Looks.base(surface, host.context, night) }
+        val preBlurred = st.blur <= 100
+        Looks.style(lens, surface, dp, radii[0], night = night, preBlurred = preBlurred, st = st)
+        if (!preBlurred) lens.blurRadiusOverride = (((st.blur - 100) / 100f) * 14f * dp / 3f).coerceIn(0f, 18f)
+        lens.glassTint = body
+        lens.frostCoat = !st.tinted
+        val r4 = panelLensRadii.getOrPut(host) { FloatArray(4) }
+        r4[0] = radii[0]; r4[1] = radii[2]; r4[2] = radii[4]; r4[3] = radii[6]
+        lens.cornerRadii4 = r4
+        return lens.draw(c, host, back, r)
+    }
+
+    /** Whether the launcher is the top task (the home screen is what the panel blurs). */
+    private fun topIsLauncher(ctx: android.content.Context): Boolean = try {
+        @Suppress("DEPRECATION")
+        val top = ctx.getSystemService(android.app.ActivityManager::class.java)?.getRunningTasks(1)?.firstOrNull()?.topActivity
+        top?.packageName == LAUNCHER_PKG
+    } catch (t: Throwable) {
+        Log.w(TAG, "top task", t); false
+    }
+
+    /** Cards scroll and tiles animate without redrawing themselves: re-record a lens when its card moved. */
+    private fun watchPanelLenses(root: View) {
+        if (watchedPanelRoots.put(root, true) != null) return
+        root.viewTreeObserver.addOnPreDrawListener {
+            if (panelLensAt.isNotEmpty()) try {
+                for ((h, prev) in panelLensAt.entries.toList()) {
+                    if (!h.isAttachedToWindow || !h.isShown) continue
+                    h.getLocationOnScreen(hostAt)
+                    val now = (hostAt[0].toLong() shl 32) or (hostAt[1].toLong() and 0xffffffffL)
+                    if (now != prev) h.invalidate()
+                }
+            } catch (_: Throwable) {}
+            true
         }
     }
 
@@ -740,6 +1012,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
             lens.glassTint = body
             lens.frostCoat = !st.tinted
             lens.cornerRadii4 = lockCardRadii4
+            if (cutAbove || cutBelow) lens.outline = 0f
             lens.blurRadiusOverride = st.blurPx(14f * dp).coerceIn(0f, 80f)
             if (lens.draw(c, host, back, lockCardClipRect)) return true
         }
@@ -961,6 +1234,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun setWindowOpen(name: String, open: Boolean) {
         if (windowsOpen[name] == open) return
         windowsOpen[name] = open
+        // What is behind the panel is checked again the next time it opens, and captured for the cards' lens.
+        if (open) { homeBehind.remove(name); captureBehindPanels() }
+        else if (windowsOpen.values.none { it }) main.post { if (windowsOpen.values.none { it }) panelCapture = null }
         // A card's material depends on whether the shade is dimmed behind it.
         if (name == SHADE_WINDOW) main.post { redrawPanels() }
         synchronized(liveBlurs) {
@@ -1001,7 +1277,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
     private fun redrawCards() {
         val blurred = synchronized(liveBlurs) { liveBlurs.values.mapNotNull { it.host.get() } }
-        for (h in hostsByDrawable + blurred + lockCardLenses.keys + mediaViews.keys + sliders.keys + sliderParents.keys) h.invalidate()
+        for (h in hostsByDrawable + blurred + lockCardLenses.keys + panelLenses.keys + mediaViews.keys + sliders.keys + sliderParents.keys) h.invalidate()
     }
 
     /** After a settings change: cards and tiles, plus the text and icons whose colour follows the on/off. */
@@ -1415,6 +1691,12 @@ class SystemUiPanels : IXposedHookLoadPackage {
         private var installed = false
         private const val SHADE_WINDOW = "NotificationShadeWindowView"
         private const val CC_WINDOW = "ControlPanelWindowView"
+        private const val LAUNCHER_PKG = "com.zte.mifavor.launcher"
+        /** The behind-panel capture: quarter size, GPU-blurred like the window blur (40 px at 100 %), first after 60 ms, then every frame. */
+        private const val CAPTURE_SCALE = 0.25f
+        private const val CAPTURE_BLUR_PX = 40f
+        private const val CAPTURE_DELAY_MS = 60L
+        private const val CAPTURE_INTERVAL_MS = 16L
         private val PANEL_BUTTONS = setOf(
             "settings_button", "control_center_menu_button", "search_button",
             "actionPrev", "actionPlayPause", "actionNext", "expand_button_icon",

@@ -80,6 +80,10 @@ data class GlobalStyle(
     val frost: Int = DEFAULT,
     /** Glow direction follows device tilt / rotation (the static [glowAngle] is the upright angle). */
     val glowSensor: Boolean = false,
+    /** The thin soft dark ring outside the glass ([GlassOutline]): strength in percent, 0 = off. */
+    val outline: Int = DEFAULT_OUTLINE,
+    /** That ring's thickness in tenths of a dp. */
+    val outlineWidth: Int = DEFAULT_OUTLINE_WIDTH,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("tinted", tinted).put("color", color).put("intensity", intensity)
@@ -88,6 +92,7 @@ data class GlobalStyle(
         .put("blur", blur).put("glow", glow).put("dim", dim)
         .put("refraction", refraction).put("dispersion", dispersion)
         .put("vibrancy", vibrancy).put("frost", frost)
+        .put("outline", outline).put("outlineWidth", outlineWidth)
 
     companion object {
         const val DEFAULT = 100
@@ -103,6 +108,26 @@ data class GlobalStyle(
         const val MAX_DISPERSION = 300
         const val MAX_VIBRANCY = 200
         const val MAX_FROST = 200
+        const val MAX_OUTLINE = 250
+        /** The outline is off by default (iOS-like, least distracting): 0 % strength and 0 thickness. */
+        const val DEFAULT_OUTLINE = 0
+        /** Outline thickness, tenths of a dp: 0 (off) .. 6 dp. */
+        const val MIN_OUTLINE_WIDTH = 0
+        const val MAX_OUTLINE_WIDTH = 60
+        const val DEFAULT_OUTLINE_WIDTH = 0
+
+        /**
+         * Starting looks drafted from iOS 26 home screens (light / dark pairs): very clear glass (little frost), a
+         * deeper lens edge, richer colour through the glass and a plain white rim (no coloured edge, no dark outline:
+         * the least distracting); dark mode adds a slightly darker veil and frost so white glyphs still read.
+         */
+        fun ios(night: Boolean): GlobalStyle = if (night) GlobalStyle(
+            blur = 100, glow = 90, dim = 115, refraction = 130, dispersion = 70, vibrancy = 125, frost = 75,
+            edgeColor = GlassStyle.AUTO, glowColor = GlassStyle.AUTO, outline = 0, outlineWidth = 0,
+        ) else GlobalStyle(
+            blur = 100, glow = 110, dim = 85, refraction = 130, dispersion = 70, vibrancy = 135, frost = 55,
+            edgeColor = GlassStyle.AUTO, glowColor = GlassStyle.AUTO, outline = 0, outlineWidth = 0,
+        )
 
         fun fromJson(o: JSONObject?): GlobalStyle {
             o ?: return GlobalStyle()
@@ -126,6 +151,8 @@ data class GlobalStyle(
                 dispersion = o.optInt("dispersion", DEFAULT).coerceIn(0, MAX_DISPERSION),
                 vibrancy = o.optInt("vibrancy", DEFAULT).coerceIn(0, MAX_VIBRANCY),
                 frost = o.optInt("frost", DEFAULT).coerceIn(0, MAX_FROST),
+                outline = o.optInt("outline", DEFAULT_OUTLINE).coerceIn(0, MAX_OUTLINE),
+                outlineWidth = o.optInt("outlineWidth", DEFAULT_OUTLINE_WIDTH).coerceIn(MIN_OUTLINE_WIDTH, MAX_OUTLINE_WIDTH),
             )
         }
 
@@ -171,7 +198,7 @@ data class ThemePreset(
     }
 
     companion object {
-        fun defaultDark() = ThemePreset(GlobalStyle())
+        fun defaultDark() = ThemePreset(GlobalStyle.ios(night = true))
 
         fun fromJson(o: JSONObject?): ThemePreset {
             o ?: return defaultDark()
@@ -234,6 +261,12 @@ data class GlassStyle(
 
     /** Multiplier on the Clear frosted body opacity. */
     val frost get() = look.frost / 100f
+
+    /** [GlassOutline] strength (1 = default ring, 0 = none). */
+    val outline get() = look.outline / 100f
+
+    /** [GlassOutline] thickness, dp. */
+    val outlineWidthDp get() = look.outlineWidth / 10f
 
     /** Blur radius in px for a surface whose built-in radius is [defaultPx]. */
     fun blurPx(defaultPx: Float) = defaultPx * blur / 100f
@@ -391,6 +424,9 @@ data class Shapes(
     val dockWidth: Int = 100,
     val dockPad: Int = DOCK_PAD,
     val dockCorner: Int = GlassStyle.ORIGINAL,
+    /** Dock panel nudge from its auto-fitted place, dp (right / down positive). */
+    val dockOffsetX: Int = 0,
+    val dockOffsetY: Int = 0,
     /** Notification cards in the shade, and the shade's media card. */
     val cardCorner: Int = GlassStyle.ORIGINAL,
     /** Heads-up cards over an app (and a heads-up media card). */
@@ -398,11 +434,14 @@ data class Shapes(
     /** Lock-screen notification cards and the lock-screen media card. */
     val lockCardCorner: Int = GlassStyle.ORIGINAL,
     /**
-     * Home widget containers: dp taken off the cell span's width / height, the container centred in it
-     * (above the title band when a title shows). [GlassStyle.ORIGINAL] keeps each widget's own size.
+     * Home widget containers. [widgetWidth]: dp taken off the cell span's width, centred. [widgetTop] /
+     * [widgetBottom]: dp between the span's top edge / the title band and the container ([MIN_EDGE]..[MAX_EDGE];
+     * negative reaches past the span), set separately so a widget's edges can line up with the folders beside
+     * it. [EDGE_DEFAULT] keeps Nubia's edge.
      */
     val widgetWidth: Int = GlassStyle.ORIGINAL,
-    val widgetHeight: Int = GlassStyle.ORIGINAL,
+    val widgetTop: Int = EDGE_DEFAULT,
+    val widgetBottom: Int = EDGE_DEFAULT,
     val widgetCorner: Int = GlassStyle.ORIGINAL,
     /** Large folder tiles, measured the same way as [widgetWidth] so equal values line up. */
     val folderWidth: Int = GlassStyle.ORIGINAL,
@@ -423,8 +462,9 @@ data class Shapes(
         .put("iconCorner", iconCorner).put("iconSkinOnly", iconSkinOnly)
         .put("folderCorner", folderCorner).put("tileCorner", tileCorner)
         .put("dockWidth", dockWidth).put("dockPad", dockPad).put("dockCorner", dockCorner)
+        .put("dockOffsetX", dockOffsetX).put("dockOffsetY", dockOffsetY)
         .put("cardCorner", cardCorner).put("headsUpCorner", headsUpCorner).put("lockCardCorner", lockCardCorner)
-        .put("widgetWidth", widgetWidth).put("widgetHeight", widgetHeight).put("widgetCorner", widgetCorner)
+        .put("widgetWidth", widgetWidth).put("widgetSpaceTop", widgetTop).put("widgetSpaceBottom", widgetBottom).put("widgetCorner", widgetCorner)
         .put("folderWidth", folderWidth).put("folderHeight", folderHeight)
 
     companion object {
@@ -433,6 +473,10 @@ data class Shapes(
         const val MIN_DOCK_WIDTH = 50
         const val MAX_DOCK_PAD = 40
         const val DOCK_PAD = 12
+        const val MAX_DOCK_OFFSET = 40
+        /** The launcher's dock editor saves its dock fields through the layout provider. */
+        const val CALL_SAVE_DOCK = "saveDock"
+        const val KEY_DOCK = "dock"
         /** Largest trim off a cell span, dp. */
         const val MAX_TRIM = 120
         /** The band under a container kept for a widget title or folder name, dp. */
@@ -442,8 +486,28 @@ data class Shapes(
 
         fun corner(v: Int) = if (v < 0) GlassStyle.ORIGINAL else if (v >= PILL) PILL else v.coerceAtMost(MAX_CORNER)
 
+        /** Widget container edge space: [EDGE_DEFAULT] (Nubia's edge) or [MIN_EDGE]..[MAX_EDGE] dp. */
+        const val EDGE_DEFAULT = 999
+        const val MIN_EDGE = -30
+        const val MAX_EDGE = 30
+
+        fun edge(v: Int) = if (v == EDGE_DEFAULT) EDGE_DEFAULT else v.coerceIn(MIN_EDGE, MAX_EDGE)
+
+        /**
+         * Top and bottom edge space from [o]: keys [top] / [bottom]; else the first build's [oldTop] / [oldBottom]
+         * (-1 = default, no negatives); else the original single centred height trim [legacy], split in half.
+         */
+        fun edges(o: JSONObject, top: String, bottom: String, oldTop: String, oldBottom: String, legacy: String): Pair<Int, Int> {
+            if (o.has(top) || o.has(bottom)) return edge(o.optInt(top, EDGE_DEFAULT)) to edge(o.optInt(bottom, EDGE_DEFAULT))
+            fun old(k: String) = o.optInt(k, -1).let { if (it < 0) EDGE_DEFAULT else edge(it) }
+            if (o.has(oldTop) || o.has(oldBottom)) return old(oldTop) to old(oldBottom)
+            val h = trim(o.optInt(legacy, -1))
+            return if (h < 0) EDGE_DEFAULT to EDGE_DEFAULT else edge(h / 2) to edge(h - h / 2)
+        }
+
         fun fromJson(o: JSONObject?): Shapes {
             o ?: return Shapes()
+            val (wTop, wBottom) = edges(o, "widgetSpaceTop", "widgetSpaceBottom", "widgetTop", "widgetBottom", "widgetHeight")
             return Shapes(
                 iconCorner = corner(o.optInt("iconCorner", -1)),
                 iconSkinOnly = o.optBoolean("iconSkinOnly", false),
@@ -452,11 +516,14 @@ data class Shapes(
                 dockWidth = o.optInt("dockWidth", 100).coerceIn(MIN_DOCK_WIDTH, 100),
                 dockPad = o.optInt("dockPad", DOCK_PAD).coerceIn(0, MAX_DOCK_PAD),
                 dockCorner = corner(o.optInt("dockCorner", -1)),
+                dockOffsetX = o.optInt("dockOffsetX", 0).coerceIn(-MAX_DOCK_OFFSET, MAX_DOCK_OFFSET),
+                dockOffsetY = o.optInt("dockOffsetY", 0).coerceIn(-MAX_DOCK_OFFSET, MAX_DOCK_OFFSET),
                 cardCorner = corner(o.optInt("cardCorner", -1)),
                 headsUpCorner = corner(o.optInt("headsUpCorner", -1)),
                 lockCardCorner = corner(o.optInt("lockCardCorner", -1)),
                 widgetWidth = trim(o.optInt("widgetWidth", -1)),
-                widgetHeight = trim(o.optInt("widgetHeight", -1)),
+                widgetTop = wTop,
+                widgetBottom = wBottom,
                 widgetCorner = corner(o.optInt("widgetCorner", -1)),
                 folderWidth = trim(o.optInt("folderWidth", -1)),
                 folderHeight = trim(o.optInt("folderHeight", -1)),
@@ -474,7 +541,8 @@ data class Shapes(
  *   content past them (cropped)
  * @param marginY the same for the top and bottom edges
  * @param width this widget's container width, as [Shapes.widgetWidth]; [GlassStyle.ORIGINAL] uses that
- * @param height this widget's container height, as [Shapes.widgetHeight]; [GlassStyle.ORIGINAL] uses that
+ * @param top this widget's container top edge space, as [Shapes.widgetTop]; [Shapes.EDGE_DEFAULT] uses that
+ * @param bottom this widget's container bottom edge space, as [Shapes.widgetBottom]; [Shapes.EDGE_DEFAULT] uses that
  */
 data class WidgetTweak(
     val title: Int = TITLE_AUTO,
@@ -483,14 +551,30 @@ data class WidgetTweak(
     val marginX: Int = 0,
     val marginY: Int = 0,
     val width: Int = GlassStyle.ORIGINAL,
-    val height: Int = GlassStyle.ORIGINAL,
+    val top: Int = Shapes.EDGE_DEFAULT,
+    val bottom: Int = Shapes.EDGE_DEFAULT,
     val glass: Boolean = true,
+    /**
+     * This widget's glass corner: [CORNER_FOLLOW] uses the Home widgets corner ([Shapes.widgetCorner]); otherwise
+     * the same values as that setting ([GlassStyle.ORIGINAL] = the widget's own radius, 0..[Shapes.MAX_CORNER] dp,
+     * [Shapes.PILL]).
+     */
+    val corner: Int = CORNER_FOLLOW,
+    /**
+     * Corner of the glass pills inside this widget (buttons, inner cards): [GlassStyle.ORIGINAL] keeps each
+     * element's own shape, otherwise 0..[Shapes.MAX_CORNER] dp or [Shapes.PILL], clamped to the element's size.
+     */
+    val innerCorner: Int = GlassStyle.ORIGINAL,
 ) {
     val isDefault get() = this == WidgetTweak()
 
+    /** The Home widgets [style] with this widget's own corner applied, unless it follows. */
+    fun style(st: GlassStyle): GlassStyle = if (corner == CORNER_FOLLOW) st else st.copy(cornerDp = corner)
+
     fun toJson(): JSONObject = JSONObject().put("title", title).put("label", label)
         .put("scale", scale).put("marginX", marginX).put("marginY", marginY)
-        .put("width", width).put("height", height).put("glass", glass)
+        .put("width", width).put("spaceTop", top).put("spaceBottom", bottom).put("glass", glass)
+        .put("corner", corner).put("innerCorner", innerCorner)
 
     companion object {
         const val TITLE_AUTO = 0
@@ -501,9 +585,12 @@ data class WidgetTweak(
         const val MAX_MARGIN = 120
         const val KEY = "widgets"
         const val CALL_SAVE = "saveWidgets"
+        /** [corner] value: follow the Home widgets corner. */
+        const val CORNER_FOLLOW = -2
 
         fun fromJson(o: JSONObject?): WidgetTweak {
             o ?: return WidgetTweak()
+            val (top, bottom) = Shapes.edges(o, "spaceTop", "spaceBottom", "top", "bottom", "height")
             return WidgetTweak(
                 title = o.optInt("title", TITLE_AUTO).coerceIn(TITLE_AUTO, TITLE_HIDE),
                 label = o.optString("label", "").take(40),
@@ -512,8 +599,23 @@ data class WidgetTweak(
                 marginX = o.optInt("marginX", o.optInt("margin", 0)).coerceIn(-MAX_MARGIN, MAX_MARGIN),
                 marginY = o.optInt("marginY", o.optInt("margin", 0)).coerceIn(-MAX_MARGIN, MAX_MARGIN),
                 width = Shapes.trim(o.optInt("width", -1)),
-                height = Shapes.trim(o.optInt("height", -1)),
+                top = top,
+                bottom = bottom,
                 glass = o.optBoolean("glass", true),
+                innerCorner = o.optInt("innerCorner", GlassStyle.ORIGINAL).let { v ->
+                    when {
+                        v < 0 -> GlassStyle.ORIGINAL
+                        v >= Shapes.PILL -> Shapes.PILL
+                        else -> v.coerceAtMost(Shapes.MAX_CORNER)
+                    }
+                },
+                corner = o.optInt("corner", CORNER_FOLLOW).let { v ->
+                    when {
+                        v == CORNER_FOLLOW || v == GlassStyle.ORIGINAL -> v
+                        v >= Shapes.PILL -> Shapes.PILL
+                        else -> v.coerceIn(0, Shapes.MAX_CORNER)
+                    }
+                },
             )
         }
 
@@ -546,6 +648,8 @@ data class GlassConfig(
     val dark: ThemePreset = ThemePreset.defaultDark(),
     /** Per-widget settings from the launcher's long-press menu. */
     val widgets: Map<Int, WidgetTweak> = emptyMap(),
+    /** Home-screen icon appearance and source, edited in the app or the launcher's own editor. */
+    val icons: IconStyle = IconStyle(),
 ) {
     val light: ThemePreset get() = ThemePreset(global, own, follow)
 
@@ -575,6 +679,7 @@ data class GlassConfig(
             .put("lockLayout", lock.toJson())
             .put("shapes", shapes.toJson())
             .put(WidgetTweak.KEY, WidgetTweak.mapToJson(widgets))
+            .put(IconStyle.KEY, icons.toJson())
         for (s in Surface.values()) {
             val e = JSONObject().put("on", isOn(s))
             own[s]?.let { e.put("look", it.toJson()) }
@@ -585,7 +690,7 @@ data class GlassConfig(
     }
 
     companion object {
-        fun defaults() = GlassConfig(GlobalStyle(), emptyMap())
+        fun defaults() = GlassConfig(GlobalStyle.ios(night = false), emptyMap())
 
         /** Root keys store the Light preset, so existing user settings migrate automatically as Light theme. */
         fun parse(json: String?): GlassConfig {
@@ -614,6 +719,7 @@ data class GlassConfig(
                     Shapes.fromJson(o.optJSONObject("shapes")),
                     dark,
                     WidgetTweak.mapFromJson(o.optJSONObject(WidgetTweak.KEY)),
+                    IconStyle.fromJson(o.optJSONObject(IconStyle.KEY)),
                 )
             } catch (_: Exception) { defaults() }
         }
@@ -631,6 +737,11 @@ object GlassSettings {
     const val PERMISSION = "$PKG.permission.SETTINGS"
     const val EXTRA = "json"
     const val LAYOUT_AUTHORITY = "$PKG.layout"
+    /** Opens the launcher's own icon editor. Sent by the settings app; the sender must hold [PERMISSION]. */
+    const val ACTION_EDIT_ICONS = "$PKG.EDIT_ICONS"
+    const val ACTION_EDIT_DOCK = "$PKG.EDIT_DOCK"
+    /** Icon sets written by the settings app, served to the launcher by the layout provider. */
+    const val ICONSET_DIR = "iconsets"
     val TARGETS = listOf("com.android.systemui", "com.zte.mifavor.launcher", "com.zte.mifavor.miboard")
 
     @Volatile var config: GlassConfig = GlassConfig.defaults()
@@ -649,6 +760,12 @@ object GlassSettings {
     operator fun get(s: Surface, night: Boolean = systemNight()): GlassStyle = config.style(s, night)
 
     operator fun get(s: Surface, ctx: Context?): GlassStyle = config.style(s, isNight(ctx))
+
+    /**
+     * The app-wide Glass look (玻璃质感) of the active Light or Dark preset, ignoring per-part looks: used for our own
+     * editor chrome (lock-screen editor bars, launcher icon / dock editors) so it matches whatever the user tuned.
+     */
+    fun shared(night: Boolean = systemNight()): GlassStyle = GlassStyle(enabled = true, look = config.preset(night).global)
 
     /** Change the settings in this process only (a hook previewing an edit before it is saved). */
     fun updateLocal(c: GlassConfig) {
@@ -690,6 +807,8 @@ fun LensGlass.applyStyle(
     originalSaturation: Float = saturation,
 ) {
     cornerRadius = if (st.cornerDp >= 0) st.cornerDp * density else originalCornerPx
+    outline = if (st.enabled) st.outline else 0f
+    outlineWidthPx = st.outlineWidthDp * density
     glassTint = originalTint
     frostScale = st.frost
     frostCoat = !st.tinted

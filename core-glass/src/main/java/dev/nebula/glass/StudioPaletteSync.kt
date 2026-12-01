@@ -48,27 +48,8 @@ data class StudioPalette(
         )
     }
 
-    fun toGlassIconSpec(
-        glowAngle: Int = GlobalStyle.DEFAULT_GLOW_ANGLE,
-        wallpaperBacked: Boolean = true,
-    ): GlassIconSpec {
-        val bodyTint = StudioPaletteSync.tonedRgb(primaryAccent, 0.34f, 0.54f)
-        val edge = StudioPaletteSync.tonedRgb(secondaryAccent, 0.76f, 0.90f)
-        val glow = StudioPaletteSync.tonedRgb(primaryAccent, 0.54f, 0.72f)
-        val backing = StudioPaletteSync.tonedRgb(primaryAccent, 0.14f, 0.24f)
-        return GlassIconSpec(
-            frost = 100,
-            glow = 115,
-            glowAngle = ((glowAngle % 360) + 360) % 360,
-            bodyAlpha = 44,
-            tinted = true,
-            tintColor = bodyTint,
-            edgeColor = edge,
-            glowColor = glow,
-            wallpaperBacked = wallpaperBacked,
-            backingColor = backing,
-        )
-    }
+    /** A tint for Tinted home-screen icons that reads well on both plates. */
+    val iconTint: Int get() = StudioPaletteSync.tonedRgb(primaryAccent, 0.42f, 0.62f)
 }
 
 object StudioPaletteSync {

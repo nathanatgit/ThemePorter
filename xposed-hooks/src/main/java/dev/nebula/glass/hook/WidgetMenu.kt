@@ -215,8 +215,16 @@ object WidgetMenu {
         val width = slider(L("Container width"), -1, dev.nebula.glass.Shapes.MAX_TRIM, { draft.width }, ::trimText) {
             draft = draft.copy(width = it); preview()
         }
-        val height = slider(L("Container height"), -1, dev.nebula.glass.Shapes.MAX_TRIM, { draft.height }, ::trimText) {
-            draft = draft.copy(height = it); preview()
+        // Edge space: -30..30 dp, and the far right notch (31) = Default (the Home widgets setting).
+        val sh = dev.nebula.glass.Shapes
+        fun edgeIn(v: Int) = if (v == sh.EDGE_DEFAULT) sh.MAX_EDGE + 1 else v
+        fun edgeOut(p: Int) = if (p > sh.MAX_EDGE) sh.EDGE_DEFAULT else p
+        fun edgeText(p: Int) = if (p > sh.MAX_EDGE) L("Default") else "$p dp"
+        val top = slider(L("Space above"), sh.MIN_EDGE, sh.MAX_EDGE + 1, { edgeIn(draft.top) }, ::edgeText) {
+            draft = draft.copy(top = edgeOut(it)); preview()
+        }
+        val bottom = slider(L("Space below"), sh.MIN_EDGE, sh.MAX_EDGE + 1, { edgeIn(draft.bottom) }, ::edgeText) {
+            draft = draft.copy(bottom = edgeOut(it)); preview()
         }
         // Negative margins push the content past the container (cropped).
         val marginX = slider(L("Horizontal margin"), -WidgetTweak.MAX_MARGIN, WidgetTweak.MAX_MARGIN, { draft.marginX }, { "$it px" }) {
@@ -233,6 +241,62 @@ object WidgetMenu {
             setOnCheckedChangeListener { _, on -> draft = draft.copy(glass = on); preview() }
         }
         body.addView(glass)
+
+        // Corner: follow the Home widgets corner, or this widget's own. Slider notches: 0 = the widget's own
+        // radius, 1..MAX_CORNER+1 = 0..MAX_CORNER dp, the far right = pill.
+        val followCorner = Switch(themed).apply {
+            text = L("Follow all widgets' corner")
+            textSize = 16f
+            isChecked = draft.corner == WidgetTweak.CORNER_FOLLOW
+            setPadding(0, px(12), 0, px(4))
+        }
+        body.addView(followCorner)
+        fun cornerIn(v: Int) = when {
+            v == WidgetTweak.CORNER_FOLLOW -> {
+                // Start the slider from the corner this widget has now.
+                val all = GlassSettings.config.shapes.widgetCorner
+                if (all < 0) 0 else if (all >= sh.PILL) sh.MAX_CORNER + 2 else all + 1
+            }
+            v < 0 -> 0
+            v >= sh.PILL -> sh.MAX_CORNER + 2
+            else -> v + 1
+        }
+        fun cornerOut(p: Int) = when {
+            p <= 0 -> dev.nebula.glass.GlassStyle.ORIGINAL
+            p >= sh.MAX_CORNER + 2 -> sh.PILL
+            else -> p - 1
+        }
+        fun cornerText(p: Int) = when {
+            p <= 0 -> L("Widget's own")
+            p >= sh.MAX_CORNER + 2 -> L("Pill")
+            else -> "${p - 1} dp"
+        }
+        val corner = slider(L("Corner"), 0, sh.MAX_CORNER + 2, { cornerIn(draft.corner) }, ::cornerText) {
+            draft = draft.copy(corner = cornerOut(it)); preview()
+        }
+        val cornerHead = body.getChildAt(body.indexOfChild(corner) - 1)
+        fun showCorner(on: Boolean) {
+            corner.visibility = if (on) View.VISIBLE else View.GONE
+            cornerHead.visibility = corner.visibility
+        }
+        showCorner(draft.corner != WidgetTweak.CORNER_FOLLOW)
+        followCorner.setOnCheckedChangeListener { _, follow ->
+            draft = draft.copy(corner = if (follow) WidgetTweak.CORNER_FOLLOW else cornerOut(corner.progress))
+            showCorner(!follow)
+            preview()
+        }
+        // Inner glass pills (buttons, inner cards): notch 0 keeps each element's own shape.
+        fun innerText(p: Int) = when {
+            p <= 0 -> L("Element's own")
+            p >= sh.MAX_CORNER + 2 -> L("Pill")
+            else -> "${p - 1} dp"
+        }
+        val innerCorner = slider(L("Inner corner"), 0, sh.MAX_CORNER + 2, {
+            val v = draft.innerCorner
+            if (v < 0) 0 else if (v >= sh.PILL) sh.MAX_CORNER + 2 else v + 1
+        }, ::innerText) {
+            draft = draft.copy(innerCorner = cornerOut(it)); preview()
+        }
 
         var saved = false
         val dialog = AlertDialog.Builder(themed)
@@ -253,10 +317,13 @@ object WidgetMenu {
                 name.setText("")
                 zoom.progress = 100 - WidgetTweak.MIN_SCALE
                 width.progress = 0
-                height.progress = 0
+                top.progress = sh.MAX_EDGE + 1 - sh.MIN_EDGE
+                bottom.progress = sh.MAX_EDGE + 1 - sh.MIN_EDGE
                 marginX.progress = WidgetTweak.MAX_MARGIN
                 marginY.progress = WidgetTweak.MAX_MARGIN
                 glass.isChecked = true
+                followCorner.isChecked = true
+                innerCorner.progress = 0
                 draft = WidgetTweak()
                 preview()
             }

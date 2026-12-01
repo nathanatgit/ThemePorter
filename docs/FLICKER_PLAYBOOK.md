@@ -1,6 +1,6 @@
 # 闪烁问题排查流程
 
-已用于两次修复：通知卡片模糊丢失（2026-11-26 13:00）、锁屏通知叠卡（2026-11-26 13:05）。细节见 `HANDOFF.md`。
+已用于三次修复：通知卡片模糊丢失（2026-11-26 13:00）、锁屏通知叠卡（2026-11-26 13:05）、通知刷新时后卡盖住前卡（2026-12-02，模式 C）。细节见 `HANDOFF.md` 和 `LIQUID_GLASS_PORT.md`。
 
 ## 1. 录屏，不要只靠肉眼
 
@@ -46,6 +46,7 @@ ffmpeg -i r.mp4 -vf "select='between(n\,N-2\,N)',crop=1216:700:0:Y,tile=3x1,scal
 - **A. `removeView` + `addView`：** 每次通知列表重建（`ShadeViewDiffer` → `changeViewPosition`）都会把行拆下再装回，触发 `onDetachedFromWindow` / `onVisibilityAggregated(false)`。修法：延迟处理（`hideBlursLater`），执行时若 View 已重新挂上就放弃。
 - **B. 一次性 OnPreDraw 排在我们之后：** 通知更新时，`NotificationStackScrollLayout` 会注册 `mChildrenUpdater`，它排在我们常驻的 pre-draw 监听之后运行，然后由 `ViewState` / `ExpandableViewState.applyToView` 重置 alpha、scale、translation、Z。修法：hook `applyToView` 的 after，把我们记录的目标值再设回去（`LockArrange.reapplyDeck`）。
 - 规律：`offsetTopAndBottom` 不受 B 的影响，View 属性会被重置。**不要依赖监听器的执行顺序**，要在最后写入者之后再写一次。
+- **C. 绕过 `applyToView` 的直接写入：** Nubia 的叠卡动画直接调用 `setTranslationZ` / `setScaleX` / `setAlpha`，B 的修法拦不住，后卡会有一帧画在前卡上面。修法：在 setter 上钉住目标值（`LockArrange` 的 `DeckLock`），我们自己的写入用 `DeckLock.writing { }` 放行。`decktrace pin` 日志的条数就是被拦下的写入次数。
 
 ## 5. 动手前，在真机 SystemUI 里确认类和方法存在
 
@@ -63,7 +64,7 @@ LC_ALL=C grep -a -c "Lcom/android/systemui/.../ViewState;" classes*.dex
 
 ## 7. 安装与验证
 
-1. 构建：`xposed-android\gradlew.bat assembleDebug`（PowerShell）。
+1. 构建：在仓库根目录 `.\gradlew.bat testDebugUnitTest assembleDebug`（PowerShell，JDK 21，见 `AGENTS.md`）。
 2. 安装：`adb install -r`，等 3 秒，再 `setprop log.tag I`，然后 `su -c 'killall com.android.systemui'`。重启前先确认前台不是锁屏编辑器。
 3. 确认 logcat 里有 `... hooks installed`，并且没有 `Failed to load class`。
 4. 打开 trace，用相同区域重新录屏分析，对照 trace 条数和跳变数。

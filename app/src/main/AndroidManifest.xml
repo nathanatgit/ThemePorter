@@ -24,7 +24,7 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
-    <!-- Launcher activities of installed apps name the icon files (package-activity) in generated themes. -->
+    <!-- Launcher activities: imported icon sets are matched to the apps installed. -->
     <queries>
         <package android:name="com.zte.beautify" />
         <intent>
@@ -45,7 +45,7 @@
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="Nebula Theme Studio: Liquid Glass &amp; Theme Builder for NebulaAIOS" />
+            android:value="Nebula Studio: Liquid Glass and iOS-style icons for NebulaAIOS" />
         <meta-data android:name="xposedminversion" android:value="82" />
         <meta-data android:name="xposedscope" android:resource="@array/scope" />
         <!-- Lets the app write MODE_WORLD_READABLE prefs that Vector serves to the hooks (XSharedPreferences). -->
@@ -75,7 +75,7 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- SystemUI lock-screen editor and launcher widget menu save state here; callers are UID-verified. -->
+        <!-- SystemUI and launcher editors save here and the launcher reads icon sets; callers are UID-verified. -->
         <provider
             android:name="dev.nebula.glass.ui.LayoutProvider"
             android:authorities="com.nathanhanapps.nebulathemestudio.layout"

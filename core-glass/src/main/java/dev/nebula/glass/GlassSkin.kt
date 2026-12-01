@@ -170,11 +170,15 @@ class GlassSkin {
         c.drawPath(path, rim)
     }
 
-    fun draw(c: Canvas, rect: RectF, radii: FloatArray, tint: Int, specular: Float, density: Float, st: GlassStyle) =
+    fun draw(c: Canvas, rect: RectF, radii: FloatArray, tint: Int, specular: Float, density: Float, st: GlassStyle) {
+        GlassOutline.draw(c, rect, radii, st.outline, st.outlineWidthDp * density)
         draw(c, rect, radii, tint, specular, density, st.edgeRgb, st.glowRgb, st.lightX, st.lightY)
+    }
 
-    fun drawPanel(c: Canvas, rect: RectF, radii: FloatArray, fill: Int, strength: Float, density: Float, st: GlassStyle) =
+    fun drawPanel(c: Canvas, rect: RectF, radii: FloatArray, fill: Int, strength: Float, density: Float, st: GlassStyle) {
+        GlassOutline.draw(c, rect, radii, st.outline, st.outlineWidthDp * density)
         drawPanel(c, rect, radii, fill, strength, density, st.edgeRgb, st.glowRgb, st.lightX, st.lightY)
+    }
 
     companion object {
         private val GLOW_WIDTHS_DP = floatArrayOf(3.5f, 8f, 14f, 22f)

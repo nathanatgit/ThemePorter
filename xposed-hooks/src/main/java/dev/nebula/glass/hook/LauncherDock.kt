@@ -202,11 +202,11 @@ class LauncherDock : IXposedHookLoadPackage {
             if (w <= 0f || h <= 0f) return false
             val dp = host.resources.displayMetrics.density
             icons.setEmpty()
-            host.getLocationOnScreen(a)
             union(host)
             val top: Float
             val bottom: Float
-            // Auto-fit to the icons' real bounds (so any DPI), then the user's width and padding.
+            // Auto-fit to the icons' real drawn bounds (any DPI, any launcher icon size), then the user's width,
+            // padding and offset.
             val shapes = GlassSettings.config.shapes
             val pad = shapes.dockPad * dp
             if (icons.isEmpty) {
@@ -217,33 +217,59 @@ class LauncherDock : IXposedHookLoadPackage {
             }
             val full = w - 24 * dp
             val width = full * shapes.dockWidth / 100f
-            shape.set((w - width) / 2f, top, (w + width) / 2f, bottom)
+            // Centred on the icon row, not the host: Nubia's medium / large icon sizes shift the row off the
+            // host's centre. Kept inside the host.
+            val cx = (if (icons.isEmpty) w / 2f else icons.centerX()).coerceIn(width / 2f, maxOf(width / 2f, w - width / 2f))
+            shape.set(cx - width / 2f, top, cx + width / 2f, bottom)
+            shape.offset(shapes.dockOffsetX * dp, shapes.dockOffsetY * dp)
             glass.cornerRadius = minOf(30 * dp, shape.height() / 2f)
+            // For DockEditor: where the panel is on screen, and what 100 % width is in px.
+            host.getLocationOnScreen(loc)
+            synchronized(panelLock) {
+                panelOnScreen.set(shape)
+                panelOnScreen.offset(loc[0].toFloat(), loc[1].toFloat())
+                panelFullPx = full
+                panelHost = WeakReference(host)
+            }
             return shape.width() > 0f && shape.height() > 0f
         }
+
+        private val iconRect = RectF()
 
         /** Union of visible icon views (BubbleTextView) in host coordinates. */
         private fun union(v: View) {
             if (v.visibility != View.VISIBLE) return
             if (v !== host && v.javaClass.name.endsWith("BubbleTextView") && v.width > 0) {
-                v.getLocationOnScreen(b)
-                var l = (b[0] - a[0]).toFloat()
-                var t = (b[1] - a[1]).toFloat()
-                var r = l + v.width
-                var btm = t + v.height
-                // Dock icons hide their label; the view still reserves it. Use the icon drawable.
-                val icon = (v as? android.widget.TextView)?.compoundDrawables?.get(1)
-                if (icon != null && icon.bounds.width() > 0) {
-                    val iw = icon.bounds.width()
-                    l += (v.width - iw) / 2f
-                    t += v.paddingTop
-                    r = l + iw
-                    btm = t + icon.bounds.height()
+                iconRect.set(0f, 0f, v.width.toFloat(), v.height.toFloat())
+                // Dock icons hide their label; the view still reserves it. Use the icon drawable where TextView
+                // draws it: centred in the space between the compound paddings, at paddingTop, offset by its bounds.
+                val tv = v as? android.widget.TextView
+                val icon = tv?.compoundDrawables?.get(1)
+                if (tv != null && icon != null && icon.bounds.width() > 0) {
+                    val ib = icon.bounds
+                    val hspace = tv.width - tv.compoundPaddingLeft - tv.compoundPaddingRight
+                    val l = tv.compoundPaddingLeft + (hspace - ib.width()) / 2f + ib.left
+                    val t = tv.paddingTop + ib.top.toFloat()
+                    iconRect.set(l, t, l + ib.width(), t + ib.height())
                 }
-                icons.union(l, t, r, btm)
+                if (toHost(v, iconRect)) icons.union(iconRect)
                 return
             }
             if (v is ViewGroup) for (i in 0 until v.childCount) union(v.getChildAt(i))
+        }
+
+        /** Maps [r] from [v]'s own coordinates into [host]'s, through every scale / translation on the way. */
+        private fun toHost(v: View, r: RectF): Boolean {
+            var cur: View = v
+            var depth = 0
+            while (cur !== host) {
+                if (!cur.matrix.isIdentity) cur.matrix.mapRect(r)
+                val parent = cur.parent as? View ?: return false
+                r.offset((cur.left - parent.scrollX).toFloat(), (cur.top - parent.scrollY).toFloat())
+                cur = parent
+                if (++depth > 12) return false
+            }
+            return true
         }
 
         override fun setAlpha(alpha: Int) {}
@@ -256,6 +282,25 @@ class LauncherDock : IXposedHookLoadPackage {
         private const val TAG = "NebulaGlass"
         private const val LAUNCHER = "com.zte.mifavor.launcher"
         const val SWITCH = "${GlassSettings.PKG}.DOCK"
+
+        private val panelLock = Any()
+        private val panelOnScreen = RectF()
+        private var panelFullPx = 0f
+        private var panelHost: WeakReference<View>? = null
+
+        /** The dock panel as last drawn, in screen px, or false when there is none on screen. */
+        fun panelOnScreen(out: RectF): Boolean = synchronized(panelLock) {
+            val h = panelHost?.get()
+            if (h == null || !h.isShown || panelOnScreen.isEmpty) return false
+            out.set(panelOnScreen)
+            true
+        }
+
+        /** The panel width at 100 % [dev.nebula.glass.Shapes.dockWidth], px. */
+        fun fullWidthPx(): Float = synchronized(panelLock) { panelFullPx }
+
+        /** Redraws the panel now (the editor's live changes). */
+        fun redraw() { panelHost?.get()?.let { it.background?.invalidateSelf(); it.invalidate() } }
 
         /** A throw inside the launcher's draw or attach path must never escape. */
         private inline fun guard(block: () -> Unit) {

@@ -21,7 +21,7 @@ import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
-enum class SourceKind { ICON_PACK, MTZ }
+enum class SourceKind { ICON_PACK, MTZ, ZMTP }
 
 data class CalendarSource(
     /** Complete per-day icons, 1..31. */

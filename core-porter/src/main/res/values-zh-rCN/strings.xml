@@ -236,6 +236,8 @@
     <string name="archive_icon_pack">图标包 APK</string>
     <string name="archive_miui_theme">MIUI 主题</string>
     <string name="mtz_no_content">%1$s 中没有 MIUI 图标或壁纸。它是否为 MIUI/HyperOS .mtz 主题？</string>
+    <string name="archive_nubia_theme">努比亚主题</string>
+    <string name="zmtp_no_icons">%1$s 中没有桌面图标。它是否为努比亚 .zmtp 主题？</string>
     <string name="apk_too_many_files">APK 包含的文件过多。</string>
     <string name="no_appfilter">未找到 appfilter.xml。它是否为图标包 APK？</string>
     <string name="cannot_decode_appfilter">无法解析二进制 appfilter.xml。</string>

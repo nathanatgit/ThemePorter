@@ -2,7 +2,7 @@
 
 This page records how the optics of [QWEA0/Liquid-Glass-Android](https://github.com/QWEA0/Liquid-Glass-Android) were ported to NebulaAIOS. It covers each surface's hook, material, measurements and gotchas. For the current state and the remaining work, see [HANDOFF.md](HANDOFF.md). The visual target is in [coloros17/](reference/coloros17/README.md) and [coloros17/launcher/](reference/coloros17/launcher/README.md).
 
-All results below are from the NX733J, 2026-11-20 to 2026-11-21. Cost figures come from `dumpsys gfxinfo` over identical gestures and are given as stock → glass.
+All results below are from the NX733J, 2026-11-20 to 2026-12-02 (sections note their own dates where later). Cost figures come from `dumpsys gfxinfo` over identical gestures and are given as stock → glass.
 
 ## 1. What was taken from the library
 
@@ -34,7 +34,11 @@ The library samples the backdrop by recording the glass view's parent. On the la
 1. **In-tree:** `BackdropCapture` on an ancestor that draws the wallpaper. Only the lock-screen editor has one (`ExCropView#depth_back_wallpaper`), and it isn't used yet.
 2. **Wallpaper copy:** `WallpaperBackdrop` paints a private decode of `getWallpaperFile` in screen space. It is centre-cropped like `ImageWallpaper` and panned by the launcher's `setWallpaperOffsets`. `setPageOffsets` drives every copy, sharp and pre-blurred. The sharp copy is decoded at ½ size, because the current 5376×2688 wallpaper would take about 58 MB at full size.
 3. **Composite:** source 2 with in-window content on top, for example the `DragLayer` behind the popup.
-4. **None, system blur:** notification, control-centre and widget-board windows sit over a SurfaceFlinger blur that no process can sample. For these, `GlassSkin` paints a translucent body, a two-lobe rim and a top sheen with plain Canvas calls. Over nothing, the lens would output an opaque slab.
+4. **Display capture (notification shade, control centre):** while a panel is open, SystemUI captures the display without the panel windows (`ScreenCapture.captureDisplay` with the panels' `SurfaceControl`s excluded, quarter size, hardware bitmap blurred once on the GPU in a shared `RenderNode`, about 7 ms per capture, one capture in flight at a time) and the cards' lens refracts that. If capture fails, over the home screen the pre-blurred wallpaper is used; otherwise the frosted `GlassSkin` stays. Heads-up cards over an app keep the skin.
+5. **Lock scene (lock cards, lock clock):** `WallpaperBackdrop.sharedLock` plus, for cards, the clock/widget branches and the cards behind drawn on top (`LockSceneBackdrop`). The lock backdrop also draws the swipe-left magazine pictures live (see the lock-screen trace notes below).
+6. **None, system blur:** the widget board sits over a SurfaceFlinger blur that no process can sample. `GlassSkin` paints a translucent body, a two-lobe rim and a top sheen with plain Canvas calls. Over nothing, the lens would output an opaque slab.
+
+Display/layer capture cannot replace sources 2 and 5 on the lock screen: the magazine, clock and cards are views inside the same `NotificationShade` window, so capturing that layer would include the glass itself, and capturing below it only yields the wallpaper.
 
 **Live wallpapers:** `isLive` falls back to a frosted tint with no refraction.
 
@@ -56,7 +60,9 @@ The traces came from the `SurfaceTrace` hooks and the `DUMP` broadcast. The evid
 - No launcher code calls the window or view blur APIs.
 
 **Lock screen:**
-- Everything is drawn in SystemUI's `NotificationShade`, using `com.zte.mifavor.keyguard.*` and `com.zte.feature.*`. `com.zte.mfvkeyguard` attaches none of the `lockscreen.base.*` views.
+- Everything is drawn in SystemUI's `NotificationShade`, using `com.zte.mifavor.keyguard.*` and `com.zte.feature.*`. The `com.zte.mfvkeyguard` app attaches none of its `lockscreen.base.*` views.
+- **Swipe-left magazine (2026-12-02):** the pictures are shown by SystemUI's plugin `/data/user_de/0/com.android.systemui/files/MFVKeyguardPlayer.apk` (classes `com.zte.mfvkeyguard.lockView.*`; `CustomImageView#wallpaper_view`, `centerCrop`). Browsing or picking a picture does **not** change `wallpaper_lock`. `KeyguardText` registers these views from `ImageView.setImageDrawable`; `WallpaperBackdrop.drawScenes` draws the visible pages at their screen position, image matrix and alpha, and a per-frame check re-records lock glass when a page moves or changes.
+- Nubia's `depth_background_wp_*` crop in `MY_CLOCK_STYLE` can be stale (the previous wallpaper); it is used only when a thumbnail diff says it matches the lock wallpaper.
 - Widget panels use `BackgroundBlurDrawable`, a real cross-window blur. The screen-time widget uses a `ColorDrawable`.
 - The only `setRenderEffect` caller is the dynamic-island media panel.
 
@@ -125,10 +131,13 @@ Uses the same `GlassTextHost` renderer as the lock clock and re-records when the
 ### Lock clock, date and lunar date (`KeyguardText.kt`, `GlassText`/`TextSdf`)
 - The glass body is tinted 62 % toward the TextView's own text colour, so it follows Nubia's clock colour setting.
 - **Gotcha:** the clock's TextClock scrolls a huge layout box (`scrollX` ≈ 524 000), so the draw has to undo the `-scrollX` canvas translate. [Stock](reference/nebulaos/lockscreen-text/stock.png) · [glass](reference/nebulaos/lockscreen-text/glass.png).
+- **Resized clock** (`LockClock`, `ClockFace`): the digits are an outline path in the font picked in Nubia's editor (variable Rubik / Oswald where available), drawn as glass from a path SDF. Boldness thins static fonts with `Path.op`; each glyph is unioned into the outline so its fill rule survives (a thinned 9 used to fill in).
+- **Edge (2026-12-02):** the rim glow and hairline follow the light direction like the panel lens (no constant all-round line), there is no inner shadow (it read as embossed), and the look's outline ring is drawn around the clock path.
 
 ### Notifications and control centre (`SystemUiPanels.kt`, `GlassSkin`)
 - **Never replace Nubia's drawables.** Its code casts them, for example to `GradientDrawable` to recolour a tile. Instead, hook `RippleDrawable.draw` and `GradientDrawable.draw`, filter to the tracked instances, and re-track on attach, `setBackgroundDrawable` and `setCustomBackground`.
-- **Notification cards:** use the live `mCornerRadii`, with a frosted body of `#B3FAFAFC` light / `#A61C1C1E` night.
+- **Notification cards:** use the live `mCornerRadii`. In the shade and control centre they are a refractive lens over the display capture (source 4); the frosted body (`#B3FAFAFC` light / `#A61C1C1E` night) remains the fallback and the heads-up look.
+- **Lock-screen cards** (`Surface.LOCK_CARD`): a lens over the lock scene (source 5), stacked by `LockArrange` into an iOS-style deck (peeking cards at scale 0.945 / 0.89, alpha 0.86 / 0.62, negative Z). Nubia rewrites row Z / scale / alpha from `ViewState.applyToView` and directly from its stack animator, which drew the card behind on top of the front card for one frame on every refresh. Both are handled: `applyToView` is re-applied after, and `DeckLock` pins decked rows at `View.setTranslationZ/ScaleX/ScaleY/Alpha` (front cards Z only). Measured 40 s: 3,173 stock writes pinned, 0 flicker frames.
 - **Tiles** (`QSTileViewWide`, `QSTileViewCircle`):
   - Tiles keep Nubia's colour, and on-state tiles keep their solid accent.
   - Nubia fills tiles with a gradient colour *array*, and `getColor()` returns null. The tile colour is read in this order: colour filter, drawable tint, view tint, colour, gradient colours.
@@ -143,10 +152,10 @@ Uses the same `GlassTextHost` renderer as the lock clock and re-records when the
   - The control-centre sliders are untouched.
   - Tile state changes by tap weren't exercised.
 
-### Settings app (`ui/`)
-- **Main page:** a single page with a preview, the intensity and edge-glow sliders, an accent panel and the surface toggles.
-  - Intensity is the blur on lens surfaces and the body opacity on skin surfaces.
-  - The accent panel offers Auto, the ink picker, wallpaper colours, a 42-swatch palette, a 9-step tonal ramp, custom HSV and strength.
+### Settings app (`:app`)
+- **Hub:** Compose + Material 3 (`StudioApp` page stack): **Home** (module status + Restart UI, app-icon hero, shared glass look, parts with switches, backup) → **App icons** page and a **glass look** page per part (`GlassStudioScreen` with the `PreviewStage` `AndroidView`).
+  - The look covers tint and intensity, blur, glow colour and angle (optionally following device tilt), refraction, dispersion, vibrancy, frost, dim and the outline ring, with iOS Light / Dark presets.
+  - Colours can be Auto, picked from the wallpaper with the ink picker (eyedropper), or set by hand.
 - **Storage:** `SettingsStore` writes `xposedsharedprefs` and sends a broadcast guarded by `…permission.SETTINGS`. Old per-surface JSON still loads, keeping only the on/off value.
 - **Wallpaper access:** the app gets a `SecurityException` on the wallpaper image.
   - Swatches use `getWallpaperColors` instead.
@@ -155,7 +164,7 @@ Uses the same `GlassTextHost` renderer as the lock clock and re-records when the
 
 ## 5. Removed or not pursued
 
-- **Editor-based glass clock (old phases G1–G3):** retired on 2026-11-20 and archived in `xposed-android/attic/clock/`.
+- **Editor-based glass clock (old phases G1–G3):** retired on 2026-11-20 and archived in `attic/clock/`.
 - **Mask-shaped glass for KWGT and picture widgets:** removed at the user's request. The tiles were near-opaque, and colour-keying risked punching holes in photos. The unused mask SDF code remains in `TextSdf.buildFromMask` / `GlassText.setMask`.
 - **Not started:**
   - widget sheets (`WidgetsBottomSheet`, `WidgetsTwoPaneSheetMfv`)

@@ -1,6 +1,8 @@
 # NebulaAIOS theme format (.zmtp)
 
-This document maps the theme structure the app builds. The evidence comes from:
+> **Status (2026-12-01, Phase R):** Nebula Theme Studio no longer builds or exports `.zmtp` themes. It only **reads** them, as an icon source (`ZmtpSource`, installed-theme discovery in `NubiaThemes`). The builder sections below (`IconPlanner`, `ThemeBuilder`, `GeneratedWallpaper`, bundled overlay APKs, export rules) describe the retired nebulaThemePorter exporter and are kept as a format reference; the naming rules still decide how `.zmtp` icons map to apps.
+
+This document maps the `.zmtp` theme structure. The evidence comes from:
 
 - the stock themes in `stockThemes/`: `default_theme_04`, `13`, `49` and `60`, all Theme Version 16.0.1;
 - the community ports in `highqualityPortedTheme/`, which are known to apply on a Nubia NX733J;
@@ -8,7 +10,7 @@ This document maps the theme structure the app builds. The evidence comes from:
 
 Values marked **inferred** are not observed directly and still need checking on a device.
 
-**Current scope:** the app itself now only *builds* fixed-shape themes (section 4.2's right column) and never switches icon shape live. Sections 4–5.1 documenting the variable-shape format are kept as reference for how the stock `04`/`13`/`49` themes and the system itself work, not as a description of the app's current output. The former variable-shape generator and root-based shape switcher are archived on the `variableIcon` git branch.
+**Former scope (nebulaThemePorter):** the porter only built fixed-shape themes (section 4.2's right column) and never switches icon shape live. Sections 4–5.1 documenting the variable-shape format are kept as reference for how the stock `04`/`13`/`49` themes and the system itself work, not as a description of the app's current output. The former variable-shape generator and root-based shape switcher are archived on the `variableIcon` git branch.
 
 ## 1. Outer archive
 

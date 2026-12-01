@@ -170,11 +170,48 @@ class WallpaperBackdrop(
                         inSampleSize = maxOf(1, sample)
                         inPreferredConfig = Bitmap.Config.ARGB_8888
                     }
-                    false to BitmapFactory.decodeFile(f.absolutePath, opt)
+                    val crop = BitmapFactory.decodeFile(f.absolutePath, opt)
+                    // Nubia only rewrites this crop from its own lock-style editor: after a wallpaper is set
+                    // elsewhere it keeps the previous picture (the glass showed an old sea photo over the new
+                    // wallpaper). Trust it only while it still shows the real lock wallpaper.
+                    if (crop != null && !matchesLockWallpaper(crop)) {
+                        Log.i(TAG, "Nubia lock crop is stale (not the current lock wallpaper); using the wallpaper file")
+                        null
+                    } else false to crop
                 } else null
             }
         }
     } catch (_: Throwable) { null }
+
+    /**
+     * Whether [crop] (a screen-sized crop) shows the current lock wallpaper: both centre-filled to the screen's
+     * aspect, shrunk to a coarse thumbnail and compared by mean colour difference. Unreadable wallpaper = trust.
+     */
+    private fun matchesLockWallpaper(crop: Bitmap): Boolean {
+        val wp = decodeFile(8) ?: return true
+        val a = thumb(crop, crop.width.toFloat() / crop.height)
+        val b = thumb(wp, crop.width.toFloat() / crop.height)
+        var diff = 0L
+        for (i in a.indices) {
+            val x = a[i]; val y = b[i]
+            diff += kotlin.math.abs(((x shr 16) and 255) - ((y shr 16) and 255)) +
+                kotlin.math.abs(((x shr 8) and 255) - ((y shr 8) and 255)) +
+                kotlin.math.abs((x and 255) - (y and 255))
+        }
+        val mean = diff / (a.size * 3f)
+        return mean < STALE_CROP_DIFF
+    }
+
+    /** [b] centre-cropped to [aspect] (w / h) and shrunk to [THUMB_W] px wide. */
+    private fun thumb(b: Bitmap, aspect: Float): IntArray {
+        var w = b.width; var h = b.height
+        if (w.toFloat() / h > aspect) w = (h * aspect).toInt().coerceAtLeast(1) else h = (w / aspect).toInt().coerceAtLeast(1)
+        val tw = THUMB_W
+        val th = (tw / aspect).toInt().coerceAtLeast(1)
+        val src = Bitmap.createBitmap(b, (b.width - w) / 2, (b.height - h) / 2, w, h)
+        val small = Bitmap.createScaledBitmap(src, tw, th, true)
+        return IntArray(tw * th).also { small.getPixels(it, 0, tw, 0, 0, tw, th) }
+    }
 
     private fun decodeFile(sample: Int): Bitmap? {
         for (flag in if (which == WallpaperManager.FLAG_LOCK) intArrayOf(WallpaperManager.FLAG_LOCK, WallpaperManager.FLAG_SYSTEM) else intArrayOf(which)) {
@@ -212,10 +249,89 @@ class WallpaperBackdrop(
         matrix.setScale(scale, scale)
         matrix.postTranslate(-(sw - w) * effX, -(sh - h) * effY)
         canvas.drawBitmap(b, matrix, paint)
+        if (which == WallpaperManager.FLAG_LOCK) drawScenes(canvas)
+    }
+
+    // ---- Nubia's lock-screen magazine: pictures SystemUI shows over the lock wallpaper ----
+
+    /**
+     * The magazine's page views (`com.zte.lockscreen` `wallpaper_view`). Swiping the lock screen left browses
+     * pictures without setting the wallpaper, so the glass must refract what those views show, where they are now.
+     */
+    private val scenes: MutableSet<android.widget.ImageView> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+    private val sceneLoc = IntArray(2)
+    private val sceneDst = android.graphics.RectF()
+    private var sceneSig = 0L
+    private var sceneFrame = -1L
+
+    /** Main thread. Registers a magazine page view; the glass follows it from the next frame. */
+    fun trackScene(v: android.widget.ImageView) {
+        if (!scenes.add(v)) { checkScenes(); return }
+        v.viewTreeObserver.addOnPreDrawListener { checkScenes(); true }
+        checkScenes()
+    }
+
+    private inline fun forVisibleScene(block: (android.widget.ImageView, Bitmap, Float) -> Unit) {
+        for (v in scenes) {
+            if (!v.isAttachedToWindow || !v.isShown || v.width <= 0 || v.height <= 0) continue
+            val bmp = (v.drawable as? BitmapDrawable)?.bitmap?.takeIf { !it.isRecycled } ?: continue
+            var a = v.alpha
+            var p = v.parent
+            while (p is View && a > 0.02f) { a *= p.alpha; p = p.parent }
+            if (a <= 0.02f) continue
+            block(v, bmp, a)
+        }
+    }
+
+    /** Redraws the glass when a page moved, faded or changed picture: once per frame at most. */
+    private fun checkScenes() {
+        val frame = android.view.animation.AnimationUtils.currentAnimationTimeMillis()
+        if (frame == sceneFrame) return
+        sceneFrame = frame
+        var sig = 17L
+        forVisibleScene { v, bmp, a ->
+            v.getLocationOnScreen(sceneLoc)
+            if (sceneLoc[0] < width && sceneLoc[0] + v.width > 0 && sceneLoc[1] < height && sceneLoc[1] + v.height > 0) {
+                sig = sig * 31 + System.identityHashCode(bmp)
+                sig = sig * 31 + sceneLoc[0]
+                sig = sig * 31 + sceneLoc[1]
+                sig = sig * 31 + (a * 64).toInt()
+            }
+        }
+        if (sig != sceneSig) {
+            sceneSig = sig
+            changed()
+        }
+    }
+
+    private fun drawScenes(canvas: Canvas) {
+        if (scenes.isEmpty()) return
+        val alpha = paint.alpha
+        forVisibleScene { v, bmp, a ->
+            val d = v.drawable ?: return@forVisibleScene
+            v.getLocationOnScreen(sceneLoc)
+            val save = canvas.save()
+            canvas.translate(sceneLoc[0].toFloat(), sceneLoc[1].toFloat())
+            canvas.clipRect(0, 0, v.width, v.height)
+            canvas.translate(v.paddingLeft.toFloat(), v.paddingTop.toFloat())
+            canvas.concat(v.imageMatrix)
+            sceneDst.set(d.bounds)
+            paint.alpha = (a * 255).toInt().coerceIn(0, 255)
+            canvas.drawBitmap(bmp, null, sceneDst, paint)
+            canvas.restoreToCount(save)
+        }
+        paint.alpha = alpha
     }
 
     companion object {
         private const val TAG = "NebulaGlass"
+        private const val THUMB_W = 12
+        /**
+         * Mean per-channel difference (0..255) above which Nubia's crop is another picture. Measured on NX733J:
+         * a stale crop (previous wallpaper) scored 63; screenshots of the right wallpaper, with clock, cards and
+         * the dim veil on top, still scored 33–37.
+         */
+        private const val STALE_CROP_DIFF = 45f
         private var shared: WallpaperBackdrop? = null
         private var sharedBlurred: WallpaperBackdrop? = null
         private var sharedLock: WallpaperBackdrop? = null
@@ -239,7 +355,8 @@ class WallpaperBackdrop(
         @JvmStatic fun sharedBlurred(context: Context): WallpaperBackdrop =
             sharedBlurred ?: WallpaperBackdrop(context.applicationContext, preBlurPx = 40f).also { sharedBlurred = it; it.start() }
 
-        private fun preBlur(src: Bitmap, radiusPx: Float): Bitmap {
+        /** [src] shrunk by 4 and box-blurred by about [radiusPx] (full-size px); draw it scaled back up. */
+        @JvmStatic fun preBlur(src: Bitmap, radiusPx: Float): Bitmap {
             val w = maxOf(1, src.width / 4)
             val h = maxOf(1, src.height / 4)
             val small = Bitmap.createScaledBitmap(src, w, h, true).copy(Bitmap.Config.ARGB_8888, true)

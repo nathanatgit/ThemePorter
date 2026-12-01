@@ -40,6 +40,9 @@ class LensGlass {
     var lightX = LightSourceController.DEFAULT_X
     var lightY = LightSourceController.DEFAULT_Y
     var overLight = false
+    /** [GlassOutline] strength around the glass shape (0 = none) and its thickness in px; set by applyStyle. */
+    var outline = 0f
+    var outlineWidthPx = 0f
 
     private val renderer = if (Build.VERSION.SDK_INT >= 33) GlassLensRenderer() else null
     private val fallback = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -121,8 +124,14 @@ class LensGlass {
             saturation = saturation,
             press = 0f, touchX = 0f, touchY = 0f, touchAmp = 0f
         )
+        if (outline > 0f) {
+            outlineRect.set(cx - hw, cy - hh, cx + hw, cy + hh)
+            GlassOutline.draw(canvas, outlineRect, rTL, rTR, rBR, rBL, outline, outlineWidthPx)
+        }
         return r.draw(canvas, glass, source, params, margin)
     }
+
+    private val outlineRect = RectF()
 
     fun drawOpaque(canvas: Canvas, glass: View, shape: RectF? = null) {
         val rect = shape ?: RectF(0f, 0f, glass.width.toFloat(), glass.height.toFloat())

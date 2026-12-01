@@ -119,7 +119,9 @@ class GlassText {
         refractFactor = (minOf(0.45f, 28f / size) * refraction).coerceIn(0f, 1.2f)
         bevelFactor = (minOf(0.02f, 8f / size) * (0.5f + 0.5f * refraction)).coerceIn(0.002f, 0.15f)
         val display = ((size - SMALL_TEXT_PX) / (DISPLAY_TEXT_PX - SMALL_TEXT_PX)).coerceIn(0f, 1f)
-        innerShadow = INNER_SHADOW * display
+        // No inner shadow: darkening the side away from the light made the digits look embossed (浮雕), and the
+        // panel lens (GlassLensRenderer) has none either (user report 2026-12-02).
+        innerShadow = 0f
         dispersion = (DISPERSION * display * dispersionScale).coerceIn(0f, 0.85f)
         saturation = (100f + 30f * vibrancy).coerceIn(0f, 300f)
         specStrength = (if (luma > 0.5f) 1.6f else 2.49f) * glow * (SMALL_EDGE + (1 - SMALL_EDGE) * display)
@@ -304,7 +306,6 @@ class GlassText {
         private const val LARGE_SHAPE_PX = 420f
         private const val SMALL_TEXT_PX = 48f
         private const val DISPLAY_TEXT_PX = 140f
-        private const val INNER_SHADOW = 1.47f
         private const val DISPERSION = 0.14f
         /** Share of the text colour in the body of display digits; the rest is refracted wallpaper. */
         private const val DISPLAY_BODY = 0.62f
@@ -425,22 +426,26 @@ class GlassText {
                 float facingPos = max(facing, 0.0);
                 float facingNeg = max(-facing, 0.0);
 
+                // Rim and hairline follow the light like the panel lens (GlassLensRenderer): lit on the
+                // sides facing the glow angle and its opposite, none across. The old constant floor
+                // drew a hard line all round the digits whatever the look said (user report 2026-12-02).
+                float lobeF = pow(facingPos, 3.6);
+                float lobeB = pow(facingNeg, 3.6);
                 float bandW = (glowColored > 0.5) ? clamp(bevel * 0.85, 5.0, 18.0) : clamp(bevel * 0.3, 2.0, 9.0);
                 float rim = clamp(1.0 - (-d - 0.5) / bandW, 0.0, 1.0) * cov;
-                float lobe = 0.55 * pow(facingPos, 4.0) + 0.22 * pow(facingNeg, 4.0) + 0.08;
                 if (glowColored > 0.5) {
-                    float gAmt = clamp(rim * lobe * specStrength * 0.55, 0.0, 0.85);
+                    float gAmt = clamp(rim * (0.62 * lobeF + 0.30 * lobeB + 0.12) * specStrength * 0.55, 0.0, 0.85);
                     col = mix(col, glowColor, gAmt) + glowColor * (gAmt * 0.16);
                 } else {
-                    col += glowColor * (rim * lobe * specStrength);
+                    col += glowColor * (rim * (0.55 * lobeF + 0.22 * lobeB) * specStrength);
                 }
                 float hairW = (edgeColored > 0.5) ? 2.4 : 1.5;
                 float hair = clamp(1.0 - abs(d + 1.0) / hairW, 0.0, 1.0);
                 if (edgeColored > 0.5) {
-                    float eAmt = clamp(hair * (0.34 + 0.45 * facingPos) * specStrength * 0.65, 0.0, 0.95);
+                    float eAmt = clamp(hair * (0.78 * (lobeF + lobeB) + 0.34) * specStrength * 0.65, 0.0, 0.95);
                     col = mix(col, edgeColor, eAmt) + edgeColor * (eAmt * 0.18);
                 } else {
-                    col += edgeColor * (hair * (0.22 + 0.35 * facingPos) * specStrength);
+                    col += edgeColor * (hair * 0.55 * (lobeF + lobeB) * specStrength);
                 }
 
                 float shadowW = clamp(bevel, 4.0, 28.0);

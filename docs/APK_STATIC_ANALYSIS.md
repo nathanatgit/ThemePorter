@@ -4,7 +4,7 @@
 
 ## Purpose
 
-The Xposed/Vector module hooks four packages (the Vector scope, listed in `xposed-android/src/main/res/values/scope.xml`). The hook code refers to their classes by string name, and those names are only valid for the exact build on the device. This document records the build identities, decompiled-source locations and the status of every class the hooks look up, so a hook can be checked against the APK before it is run on the phone.
+The Xposed/Vector module hooks four packages (the Vector scope, listed in `app/src/main/res/values/scope.xml`). The hook code refers to their classes by string name, and those names are only valid for the exact build on the device. This document records the build identities, decompiled-source locations and the status of every class the hooks look up, so a hook can be checked against the APK before it is run on the phone.
 
 ## Build under analysis
 
@@ -24,7 +24,7 @@ Hashes were checked against the device after the pull. If the package is updated
 - APKs: `analysis/apk/` (gitignored)
 - Decompiled sources: `analysis/work/<name>/sources/`
 - jadx logs: `analysis/work/<name>.jadx.log`
-- Hook class-name literals: `analysis/work/hook-class-literals.txt` (39 entries, generated from `xposed-android/.../hook/`)
+- Hook class-name literals: `analysis/work/hook-class-literals.txt` (39 entries, generated from `xposed-hooks/src/main/java/dev/nebula/glass/hook/`)
 - SystemUI manifest dump: `analysis/work/SystemUI_MFV.manifest.xmltree`
 
 Both `analysis/apk/` and `analysis/work/` are in `.gitignore`. Nothing under `analysis/` is committed.
@@ -94,5 +94,5 @@ The module's settings broadcast is protected by a signature permission (see `doc
 
 1. `adb -s <serial> pull <device path> analysis/apk/` for each row above; compare MD5 with `md5sum`.
 2. Get jadx 1.5.7 from the `skylot/jadx` GitHub releases and run it per the decompile notes.
-3. Rebuild the literal list: `grep -rhoE '"(com\.(android|zte)\.[A-Za-z0-9_.$]+)"' xposed-android/src/main/java/dev/nebula/glass/hook | tr -d '"' | sort -u`
+3. Rebuild the literal list: `grep -rhoE '"(com\.(android|zte)\.[A-Za-z0-9_.$]+)"' xposed-hooks/src/main/java/dev/nebula/glass/hook | tr -d '"' | sort -u`
 4. For each literal, check that `<source>/<path>.java` exists in the APK whose package owns it.
