@@ -1,6 +1,28 @@
+*.iml
+.gradle/
+.idea/
+.claude/
+/local.properties
+/.kotlin/
+/build/
+/*/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.zip
+/tmp/
+
+# Stock NebulaAIOS overlay packages copied into generated themes
+!core-porter/src/main/assets/overlays/**/resources.apk
+!app/src/main/assets/overlays/**/resources.apk
+
+# Analysis & privacy-sensitive documentation directories
 analysis/apk/
 analysis/work/
 docs/*
 !docs/*.md
+!docs/release-notes/
 !docs/todo.txt
 !docs/tools/
