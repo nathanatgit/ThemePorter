@@ -31,12 +31,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -59,12 +59,14 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -76,6 +78,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -101,12 +104,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -115,6 +116,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nathanhanapps.nebulaThemePorter.R
+import com.nathanhanapps.nebulathemestudio.R as StudioR
 import com.nathanhanapps.nebulaThemePorter.build.BuildProgress
 import com.nathanhanapps.nebulaThemePorter.core.BuildOptions
 import com.nathanhanapps.nebulaThemePorter.core.CurvePoint
@@ -144,18 +146,13 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.core.graphics.ColorUtils
 
-private const val GITHUB_REPO_URL = "https://github.com/nathanatgit/ThemePorter"
-
-enum class PorterLaunchKind { INSTALLED_PACK, ICON_PACK_APK, MTZ }
-data class PorterLaunchRequest(val kind: PorterLaunchKind, val nonce: Int)
-
 @Composable
 fun PorterApp(
     viewModel: PorterViewModel,
-    launchRequest: PorterLaunchRequest? = null,
-    onConsumeLaunchRequest: () -> Unit = {},
+    statusBadgeText: String = "",
     liveGlassLookProvider: () -> GlobalStyle = { GlobalStyle() },
     onSyncPaletteToGlass: ((StudioPalette) -> Unit)? = null,
+    onApplyPairedGlass: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -171,21 +168,6 @@ fun PorterApp(
     }
     val openMtz = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) viewModel.open(SourceKind.MTZ, uris)
-    }
-    LaunchedEffect(launchRequest?.nonce) {
-        launchRequest?.let { req ->
-            when (req.kind) {
-                PorterLaunchKind.INSTALLED_PACK -> {
-                    showInstalledIconPacks = true
-                    viewModel.loadInstalledIconPacks()
-                }
-                PorterLaunchKind.ICON_PACK_APK ->
-                    openIconPack.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
-                PorterLaunchKind.MTZ ->
-                    openMtz.launch(arrayOf("*/*"))
-            }
-            onConsumeLaunchRequest()
-        }
     }
     val pickWallpaper = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::setWallpaper)
@@ -219,6 +201,7 @@ fun PorterApp(
     when (state.stage) {
         Stage.HOME -> HomeScreen(
             state = state,
+            statusBadgeText = statusBadgeText,
             onInstalledIconPack = {
                 showInstalledIconPacks = true
                 viewModel.loadInstalledIconPacks()
@@ -235,6 +218,7 @@ fun PorterApp(
             onOpenThemes = { openThemesApp(context) },
             onOpenProject = { viewModel.openProject(it) },
             onBuildProject = { viewModel.openProject(it, build = true) },
+            onApplyPairedGlass = onApplyPairedGlass,
             onDeleteProject = { viewModel.deleteProject(it.id) },
         )
         Stage.LOADING -> BusyScreen(stringResource(R.string.reading_source), null)
@@ -363,6 +347,7 @@ fun openThemesApp(context: Context) {
 @Composable
 private fun HomeScreen(
     state: PorterState,
+    statusBadgeText: String,
     onInstalledIconPack: () -> Unit,
     onIconPackFile: () -> Unit,
     onMtz: () -> Unit,
@@ -372,189 +357,238 @@ private fun HomeScreen(
     onOpenThemes: () -> Unit,
     onOpenProject: (SavedProject) -> Unit,
     onBuildProject: (SavedProject) -> Unit,
+    onApplyPairedGlass: ((String) -> Unit)?,
     onDeleteProject: (SavedProject) -> Unit,
 ) {
     val context = LocalContext.current
     val canOpenThemes = remember(context) { themesAppIntent(context) != null }
     var projectMenu by remember { mutableStateOf<SavedProject?>(null) }
     var projectToRemove by remember { mutableStateOf<SavedProject?>(null) }
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).safeDrawingPadding(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        stringResource(StudioR.string.studio_app_name),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (statusBadgeText.isNotEmpty()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ) {
+                            Text(
+                                text = statusBadgeText,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (canOpenThemes) {
+                    FilledTonalButton(onClick = onOpenThemes) {
+                        Text(stringResource(R.string.open_themes_app), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
+        state.lastCrash?.let { crash ->
+            item { CrashNoticeCard(crash, onCopyCrash, onDismissCrash) }
+        }
+
+        if (!state.hasFileAccess) {
             item {
+                NoticeCard(
+                    title = stringResource(R.string.all_files_access_title),
+                    detail = stringResource(R.string.all_files_access_detail),
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    actionLabel = stringResource(R.string.open_settings),
+                    onAction = onRequestAccess,
+                )
+            }
+        }
+
+        item {
+            Section(stringResource(R.string.create_theme)) {
                 Surface(
+                    onClick = onInstalledIconPack,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.extraLarge,
+                    shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
-                    Column(Modifier.padding(horizontal = 24.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ) {
-                            Text("NTP", modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelLarge)
+                            Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                                Text("APP", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
                         }
-                        Text(
-                            stringResource(R.string.home_title),
-                            style = MaterialTheme.typography.headlineMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            stringResource(R.string.home_tagline),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(stringResource(R.string.installed_icon_pack), style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                stringResource(R.string.installed_icon_pack_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text("›", style = MaterialTheme.typography.headlineSmall)
                     }
                 }
-            }
-
-            state.lastCrash?.let { crash ->
-                item {
-                    CrashNoticeCard(crash, onCopyCrash, onDismissCrash)
-                }
-            }
-
-            if (!state.hasFileAccess) {
-                item {
-                    NoticeCard(
-                        title = stringResource(R.string.all_files_access_title),
-                        detail = stringResource(R.string.all_files_access_detail),
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        actionLabel = stringResource(R.string.open_settings),
-                        onAction = onRequestAccess,
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CompactImportCard(
+                        modifier = Modifier.weight(1f),
+                        badge = "APK",
+                        title = stringResource(R.string.icon_pack_apk),
+                        subtitle = stringResource(R.string.icon_pack_subtitle),
+                        onClick = onIconPackFile,
+                    )
+                    CompactImportCard(
+                        modifier = Modifier.weight(1f),
+                        badge = "MTZ",
+                        title = stringResource(R.string.miui_theme),
+                        subtitle = stringResource(R.string.miui_theme_subtitle),
+                        onClick = onMtz,
                     )
                 }
             }
+        }
 
-            item { SectionHeader(stringResource(R.string.create_theme), stringResource(R.string.choose_source)) }
-            item {
-                SourceCard(
-                    badge = "APP",
-                    title = stringResource(R.string.installed_icon_pack),
-                    subtitle = stringResource(R.string.installed_icon_pack_subtitle),
-                    detail = stringResource(R.string.installed_icon_pack_detail),
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    onClick = onInstalledIconPack,
-                )
-            }
-            item {
-                SourceCard(
-                    badge = "APK",
-                    title = stringResource(R.string.icon_pack_apk),
-                    subtitle = stringResource(R.string.icon_pack_subtitle),
-                    detail = stringResource(R.string.icon_pack_detail),
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    onClick = onIconPackFile,
-                )
-            }
-            item {
-                SourceCard(
-                    badge = "MTZ",
-                    title = stringResource(R.string.miui_theme),
-                    subtitle = stringResource(R.string.miui_theme_subtitle),
-                    detail = stringResource(R.string.miui_theme_detail),
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    onClick = onMtz,
-                )
-            }
-
-            if (canOpenThemes) {
-                item {
-                    FilledTonalButton(
-                        onClick = onOpenThemes,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                        shape = MaterialTheme.shapes.large,
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(stringResource(R.string.saved_tweaks), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (state.savedProjects.isNotEmpty()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ) {
-                        Text(stringResource(R.string.open_themes_app))
+                        Text(
+                            state.savedProjects.size.toString(),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
             }
+        }
 
-            if (state.savedProjects.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(stringResource(R.string.saved_tweaks), style = MaterialTheme.typography.titleSmall)
-                        Hint(stringResource(R.string.saved_tweaks_detail))
-                    }
-                }
-                // Chunked rows rather than a LazyVerticalGrid: this is already inside a LazyColumn, and nesting
-                // a lazy grid in one gives it unbounded height.
-                items(state.savedProjects.chunked(2)) { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        row.forEach { project ->
-                            Box(Modifier.weight(1f)) {
-                                SavedProjectCard(
-                                    project = project,
-                                    onClick = { onOpenProject(project) },
-                                    onLongClick = { projectMenu = project },
-                                )
-                            }
-                        }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-
+        if (state.savedProjects.isEmpty()) {
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.clickable {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_REPO_URL)))
+                    Text(
+                        stringResource(StudioR.string.themes_empty_projects),
+                        modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        } else {
+            items(state.savedProjects.chunked(2)) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { project ->
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            SavedProjectCard(
+                                project = project,
+                                onClick = { onOpenProject(project) },
+                                onLongClick = { projectMenu = project },
+                            )
+                            val badgeText = buildString {
+                                if (project.options.glassIconMode == GlassIconMode.BAKED_ZMTP) append(stringResource(StudioR.string.glassify_badge_baked))
+                                else if (project.options.glassIconMode == GlassIconMode.XPOSED_LIVE) append(stringResource(StudioR.string.glassify_badge_xposed))
+                                if (project.glassConfigJson != null) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append(stringResource(StudioR.string.glassify_badge_paired))
                                 }
-                            },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                stringResource(R.string.private_by_design),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                textDecoration = TextDecoration.Underline,
-                            )
-                            Icon(
-                                painter = painterResource(R.drawable.ic_github),
-                                contentDescription = stringResource(R.string.github_repo_link),
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
+                            }
+                            if (badgeText.isNotEmpty()) {
+                                Text(
+                                    badgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        Hint(stringResource(R.string.offline_detail))
-                        Hint(
-                            if (state.hasFileAccess) {
-                                stringResource(R.string.themes_save_to, StorageAccess.friendlyPath(state.outputDir))
-                            } else {
-                                stringResource(R.string.save_then_apply)
-                            },
-                        )
                     }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
     }
 
     projectMenu?.let { project ->
-        SavedProjectSheet(
-            project = project,
-            onEdit = { projectMenu = null; onOpenProject(project) },
-            onBuild = { projectMenu = null; onBuildProject(project) },
-            onRemove = { projectMenu = null; projectToRemove = project },
-            onDismiss = { projectMenu = null },
-        )
+        val rawGlass = project.glassConfigJson
+        if (rawGlass != null && onApplyPairedGlass != null) {
+            AlertDialog(
+                onDismissRequest = { projectMenu = null },
+                title = { Text(project.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                text = { Text(project.source.fileName, style = MaterialTheme.typography.bodySmall) },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { projectMenu = null; onApplyPairedGlass(rawGlass) }) {
+                            Text(stringResource(StudioR.string.apply_paired_glass))
+                        }
+                        TextButton(onClick = { projectMenu = null; onOpenProject(project) }) {
+                            Text(stringResource(R.string.project_edit))
+                        }
+                        TextButton(onClick = { projectMenu = null; onBuildProject(project) }) {
+                            Text(stringResource(R.string.project_build))
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { projectMenu = null; projectToRemove = project }) {
+                        Text(stringResource(R.string.project_remove))
+                    }
+                },
+            )
+        } else {
+            SavedProjectSheet(
+                project = project,
+                onEdit = { projectMenu = null; onOpenProject(project) },
+                onBuild = { projectMenu = null; onBuildProject(project) },
+                onRemove = { projectMenu = null; projectToRemove = project },
+                onDismiss = { projectMenu = null },
+            )
+        }
     }
     projectToRemove?.let { project ->
         AlertDialog(
@@ -571,42 +605,44 @@ private fun HomeScreen(
             },
         )
     }
-
 }
 
 @Composable
-private fun SourceCard(
+private fun CompactImportCard(
     badge: String,
     title: String,
     subtitle: String,
-    detail: String,
-    containerColor: Color,
-    contentColor: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    ElevatedCard(
+    Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.elevatedCardColors(containerColor = containerColor, contentColor = contentColor),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp, pressedElevation = 3.dp),
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Row(
-            modifier = Modifier.padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Surface(shape = CircleShape, color = contentColor.copy(alpha = 0.12f), contentColor = contentColor) {
-                Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-                    Text(badge, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                }
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ) {
+                Text(
+                    badge,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                )
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MaterialTheme.typography.titleLarge)
-                Text(subtitle, style = MaterialTheme.typography.labelLarge)
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = contentColor.copy(alpha = 0.78f))
-            }
-            Text("›", style = MaterialTheme.typography.headlineMedium)
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -762,7 +798,7 @@ fun NoticeCard(
 @Composable
 private fun BusyScreen(label: String, progress: BuildProgress?) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
@@ -824,39 +860,64 @@ private fun ConfigureScreen(
             viewModel.consumeError()
         }
     }
+    var configTab by rememberSaveable { mutableIntStateOf(0) }
     val selectionActive = state.selectedGridKeys.isNotEmpty()
     BackHandler(enabled = selectionActive) { viewModel.clearGridSelection() }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    if (selectionActive) {
-                        Text(
-                            pluralStringResource(R.plurals.icons_selected_count, state.selectedGridKeys.size, state.selectedGridKeys.size),
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                    } else {
-                        Column {
-                            Text(stringResource(R.string.customize_theme), style = MaterialTheme.typography.titleLarge)
+            Column {
+                TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    title = {
+                        if (selectionActive) {
                             Text(
-                                if (summary.partNames.size > 1) "${summary.fileName} +${summary.partNames.size - 1}" else summary.fileName,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                pluralStringResource(R.plurals.icons_selected_count, state.selectedGridKeys.size, state.selectedGridKeys.size),
+                                style = MaterialTheme.typography.titleLarge,
                             )
+                        } else {
+                            Column {
+                                Text(stringResource(R.string.customize_theme), style = MaterialTheme.typography.titleLarge)
+                                Text(
+                                    if (summary.partNames.size > 1) "${summary.fileName} +${summary.partNames.size - 1}" else summary.fileName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
+                    },
+                    navigationIcon = {
+                        if (selectionActive) {
+                            TextButton(onClick = viewModel::clearGridSelection) { Text(stringResource(R.string.cancel)) }
+                        } else {
+                            TextButton(onClick = viewModel::reset) { Text(stringResource(R.string.close)) }
+                        }
+                    },
+                )
+                val tabLabels = listOf(
+                    stringResource(StudioR.string.cfg_tab_icons),
+                    stringResource(StudioR.string.cfg_tab_wallpaper),
+                    stringResource(StudioR.string.cfg_tab_apps),
+                    stringResource(StudioR.string.cfg_tab_export),
+                )
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 8.dp),
+                ) {
+                    tabLabels.forEachIndexed { idx, label ->
+                        SegmentedButton(
+                            selected = configTab == idx,
+                            onClick = { configTab = idx },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabLabels.size),
+                        ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
-                },
-                navigationIcon = {
-                    if (selectionActive) {
-                        TextButton(onClick = viewModel::clearGridSelection) { Text(stringResource(R.string.cancel)) }
-                    } else {
-                        TextButton(onClick = viewModel::reset) { Text(stringResource(R.string.close)) }
-                    }
-                },
-            )
+                }
+            }
         },
         bottomBar = {
             Column {
@@ -864,7 +925,7 @@ private fun ConfigureScreen(
                     CurveSelectionPanel(state, viewModel)
                 }
                 Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 3.dp) {
-                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
                         Text(
                             stringResource(R.string.plan_summary, state.plannedImages, state.plannedNames),
                             style = MaterialTheme.typography.labelMedium,
@@ -875,7 +936,7 @@ private fun ConfigureScreen(
                             // Building saves automatically; this is for parking a half-finished set of curves.
                             OutlinedButton(
                                 onClick = { viewModel.saveProject() },
-                                modifier = Modifier.height(52.dp),
+                                modifier = Modifier.height(50.dp),
                                 shape = MaterialTheme.shapes.large,
                             ) {
                                 Text(stringResource(R.string.save_tweaks))
@@ -883,7 +944,7 @@ private fun ConfigureScreen(
                             Button(
                                 onClick = onBuild,
                                 enabled = state.plannedNames > 0 && (state.labelZh.isNotBlank() || state.labelEn.isNotBlank()),
-                                modifier = Modifier.weight(1f).height(52.dp),
+                                modifier = Modifier.weight(1f).height(50.dp),
                                 shape = MaterialTheme.shapes.large,
                             ) {
                                 Text(
@@ -908,248 +969,286 @@ private fun ConfigureScreen(
                 .pointerInput(selectionActive) {
                     if (selectionActive) detectTapGestures(onTap = { viewModel.clearGridSelection() })
                 },
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item { SummaryCard(summary) }
-            item {
-                Section(stringResource(R.string.theme_info)) {
-                    OutlinedTextField(state.labelZh, viewModel::setLabelZh, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.name_chinese)) }, singleLine = true)
-                    OutlinedTextField(state.labelEn, viewModel::setLabelEn, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.name_english)) }, singleLine = true)
-                    OutlinedTextField(state.author, viewModel::setAuthor, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.author)) }, singleLine = true)
-                    OutlinedTextField(state.intro, viewModel::setIntro, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.description)) }, maxLines = 4)
-                }
-            }
-            item {
-                Section(stringResource(R.string.output)) {
-                    OutlinedTextField(state.outputName, viewModel::setOutputName, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.file_name)) }, singleLine = true)
-                    if (state.hasFileAccess) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                StorageAccess.friendlyPath(state.outputDir),
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.StartEllipsis,
+            when (configTab) {
+                0 -> {
+                    item {
+                        Section(stringResource(StudioR.string.icon_style_preview_title)) {
+                            FixedIconPreviewGrid(
+                                options = options,
+                                previewIconChoices = fixedPreviewIconChoices,
+                                viewModel = viewModel,
+                                hasCalendar = summary.hasCalendar,
+                                hasClock = summary.hasClock,
                             )
-                            TextButton(onClick = onChooseOutputFolder) { Text(stringResource(R.string.change_folder)) }
+                            HorizontalDivider()
+                            ChoiceChips(
+                                listOf(
+                                    GlassIconMode.OFF to stringResource(StudioR.string.glassify_mode_off),
+                                    GlassIconMode.BAKED_ZMTP to stringResource(StudioR.string.glassify_mode_baked),
+                                    GlassIconMode.XPOSED_LIVE to stringResource(StudioR.string.glassify_mode_xposed),
+                                ),
+                                options.glassIconMode,
+                                viewModel::setGlassIconMode,
+                            )
+                            Hint(
+                                when (options.glassIconMode) {
+                                    GlassIconMode.OFF -> stringResource(StudioR.string.glassify_mode_off_detail)
+                                    GlassIconMode.BAKED_ZMTP -> stringResource(StudioR.string.glassify_mode_baked_detail)
+                                    GlassIconMode.XPOSED_LIVE -> stringResource(StudioR.string.glassify_mode_xposed_detail)
+                                },
+                            )
                         }
-                        Hint(stringResource(R.string.replace_file_hint))
-                    } else {
-                        Hint(stringResource(R.string.choose_save_each_time))
-                        TextButton(onClick = onRequestAccess) { Text(stringResource(R.string.allow_all_files_access)) }
+                    }
+                    if (options.glassIconMode != GlassIconMode.XPOSED_LIVE) {
+                        item {
+                            Section(stringResource(R.string.fixed_icon_shape)) {
+                                FixedShapePicker(
+                                    options.fixedShape,
+                                    viewModel::setFixedShape,
+                                    state.fixedBackgroundName,
+                                    onPickFixedBackground,
+                                    viewModel::clearFixedBackground,
+                                )
+                                Hint(stringResource(R.string.fixed_shape_section_detail))
+                            }
+                        }
+                    }
+                    if (options.glassIconMode != GlassIconMode.OFF || !options.effectiveFixedShape.isOriginal) {
+                        item {
+                            IconAppearanceSection(
+                                options = options,
+                                wallpaperPalette = state.wallpaperPalette,
+                                viewModel = viewModel,
+                                liveGlassLookProvider = liveGlassLookProvider,
+                            )
+                        }
                     }
                 }
-            }
-            item {
-                Section(stringResource(R.string.wallpaper)) {
-                    val selectedLabel = state.wallpaperName
-                        ?: state.sourceWallpapers.firstOrNull { it.id == state.selectedWallpaperId }?.label
-                        ?: stringResource(R.string.generated_gradient)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(
-                            modifier = Modifier.width(96.dp)
-                                .aspectRatio(NebulaSpec.WALLPAPER_WIDTH.toFloat() / NebulaSpec.WALLPAPER_HEIGHT.toFloat())
-                                .clip(MaterialTheme.shapes.medium)
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                        ) {
-                            state.wallpaperPreview?.let { preview ->
-                                Image(
-                                    preview.asImageBitmap(),
-                                    contentDescription = stringResource(R.string.selected_wallpaper_preview),
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop,
-                                )
+                1 -> {
+                    item {
+                        Section(stringResource(R.string.wallpaper)) {
+                            val selectedLabel = state.wallpaperName
+                                ?: state.sourceWallpapers.firstOrNull { it.id == state.selectedWallpaperId }?.label
+                                ?: stringResource(R.string.generated_gradient)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Box(
+                                    modifier = Modifier.width(96.dp)
+                                        .aspectRatio(NebulaSpec.WALLPAPER_WIDTH.toFloat() / NebulaSpec.WALLPAPER_HEIGHT.toFloat())
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                ) {
+                                    state.wallpaperPreview?.let { preview ->
+                                        Image(
+                                            preview.asImageBitmap(),
+                                            contentDescription = stringResource(R.string.selected_wallpaper_preview),
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop,
+                                        )
+                                    }
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(selectedLabel, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (state.sourceWallpapers.isNotEmpty()) {
+                                        Hint(pluralStringResource(R.plurals.embedded_wallpapers_found, state.sourceWallpapers.size, state.sourceWallpapers.size))
+                                    } else {
+                                        Hint(stringResource(R.string.no_embedded_wallpaper))
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        WallpaperChoiceCard(
+                                            label = stringResource(R.string.generated),
+                                            imageId = null,
+                                            selected = state.wallpaperName == null && state.selectedWallpaperId == null,
+                                            viewModel = viewModel,
+                                            onClick = { viewModel.selectSourceWallpaper(null) },
+                                        )
+                                        state.sourceWallpapers.forEach { wallpaper ->
+                                            WallpaperChoiceCard(
+                                                label = wallpaper.label,
+                                                imageId = wallpaper.id,
+                                                selected = state.wallpaperName == null && state.selectedWallpaperId == wallpaper.id,
+                                                viewModel = viewModel,
+                                                onClick = { viewModel.selectSourceWallpaper(wallpaper.id) },
+                                            )
+                                        }
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                                        if (state.wallpaperName != null) TextButton(onClick = viewModel::clearWallpaper) { Text(stringResource(R.string.use_source)) }
+                                        FilledTonalButton(onClick = onPickWallpaper) { Text(stringResource(R.string.choose_image)) }
+                                    }
+                                }
+                            }
+                            if (state.wallpaperName == null && state.selectedWallpaperId == null) {
+                                GeneratedWallpaperStudio(options, viewModel)
+                            }
+                            state.studioPalette?.let { palette ->
+                                FilledTonalButton(
+                                    onClick = {
+                                        viewModel.syncFromStudioPalette(palette)
+                                        onSyncPaletteToGlass?.invoke(palette)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(stringResource(StudioR.string.sync_palette_to_studio))
+                                }
                             }
                         }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(selectedLabel, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (state.sourceWallpapers.isNotEmpty()) {
-                                Hint(pluralStringResource(R.plurals.embedded_wallpapers_found, state.sourceWallpapers.size, state.sourceWallpapers.size))
-                            } else {
-                                Hint(stringResource(R.string.no_embedded_wallpaper))
+                    }
+                }
+                2 -> {
+                    item { SummaryCard(summary) }
+                    item { SectionHeader(stringResource(R.string.manual_replacement), stringResource(R.string.system_apps_detail)) }
+                    if (state.visibleSystemApps.isEmpty()) {
+                        item { Hint(stringResource(R.string.no_visible_system_apps)) }
+                    } else {
+                        item {
+                            CollapsibleAppsHeader(
+                                title = stringResource(R.string.system_apps),
+                                expanded = systemAppsExpanded,
+                                detail = pluralStringResource(R.plurals.launcher_apps_ready, state.visibleSystemApps.size, state.visibleSystemApps.size),
+                                onClick = { systemAppsExpanded = !systemAppsExpanded },
+                            )
+                        }
+                        if (systemAppsExpanded) {
+                            items(state.visibleSystemApps.chunked(AppGridColumns), key = { row -> row.joinToString(",") { "system:${it.id}" } }) { row ->
+                                AppGridRow(row.size) {
+                                    row.forEach { app ->
+                                        val key = PorterViewModel.systemContrastKey(app.id)
+                                        SystemAppGridCell(
+                                            app = app,
+                                            sourceId = state.assignments[app.id],
+                                            thumbnailId = viewModel.resolveSourceId(key),
+                                            fallbackEnabled = options.generateMissingAppIcons,
+                                            tintColor = options.fixedTintColor,
+                                            tintStrength = options.fixedTintStrength,
+                                            curve = state.iconCurves[key] ?: GrayscaleCurve(),
+                                            fixedOptions = options,
+                                            selected = key in state.selectedGridKeys,
+                                            viewModel = viewModel,
+                                            onClick = {
+                                                if (state.selectedGridKeys.isEmpty()) pickerSystemAppId = app.id else viewModel.toggleGridSelection(key)
+                                            },
+                                            onLongClick = {
+                                                if (state.selectedGridKeys.isEmpty()) viewModel.startGridSelection(key) else viewModel.toggleGridSelection(key)
+                                            },
+                                        )
+                                    }
+                                }
                             }
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                WallpaperChoiceCard(
-                                    label = stringResource(R.string.generated),
-                                    imageId = null,
-                                    selected = state.wallpaperName == null && state.selectedWallpaperId == null,
-                                    viewModel = viewModel,
-                                    onClick = { viewModel.selectSourceWallpaper(null) },
-                                )
-                                state.sourceWallpapers.forEach { wallpaper ->
-                                    WallpaperChoiceCard(
-                                        label = wallpaper.label,
-                                        imageId = wallpaper.id,
-                                        selected = state.wallpaperName == null && state.selectedWallpaperId == wallpaper.id,
+                        }
+                    }
+                    item {
+                        CollapsibleUserAppsHeader(
+                            expanded = state.userAppsExpanded,
+                            loading = state.userAppsLoading,
+                            loaded = state.userAppsLoaded,
+                            count = state.userApps.size,
+                            onClick = viewModel::toggleUserApps,
+                        )
+                    }
+                    if (state.userAppsExpanded && state.userAppsLoading) {
+                        item {
+                            Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.Center) {
+                                CircularProgressIndicator(Modifier.size(28.dp))
+                            }
+                        }
+                    }
+                    if (state.userAppsExpanded && !state.userAppsLoading) {
+                        items(state.userApps.chunked(AppGridColumns), key = { row -> row.joinToString(",") { "user:${it.stem}" } }) { row ->
+                            AppGridRow(row.size) {
+                                row.forEach { app ->
+                                    val sourceId = state.userAssignments[app.stem] ?: state.userSuggestions[app.stem]
+                                    val key = PorterViewModel.userContrastKey(app.stem)
+                                    UserAppGridCell(
+                                        app = app,
+                                        sourceId = sourceId,
+                                        manuallyAssigned = app.stem in state.userAssignments,
+                                        fallbackEnabled = options.generateMissingAppIcons,
+                                        tintColor = options.fixedTintColor,
+                                        tintStrength = options.fixedTintStrength,
+                                        curve = state.iconCurves[key] ?: GrayscaleCurve(),
+                                        fixedOptions = options,
+                                        selected = key in state.selectedGridKeys,
                                         viewModel = viewModel,
-                                        onClick = { viewModel.selectSourceWallpaper(wallpaper.id) },
+                                        onClick = {
+                                            if (state.selectedGridKeys.isEmpty()) pickerUserStem = app.stem else viewModel.toggleGridSelection(key)
+                                        },
+                                        onLongClick = {
+                                            if (state.selectedGridKeys.isEmpty()) viewModel.startGridSelection(key) else viewModel.toggleGridSelection(key)
+                                        },
                                     )
                                 }
                             }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                                if (state.wallpaperName != null) TextButton(onClick = viewModel::clearWallpaper) { Text(stringResource(R.string.use_source)) }
-                                FilledTonalButton(onClick = onPickWallpaper) { Text(stringResource(R.string.choose_image)) }
-                            }
-                        }
-                    }
-                    if (state.wallpaperName == null && state.selectedWallpaperId == null) {
-                        GeneratedWallpaperStudio(options, viewModel)
-                    }
-                    state.studioPalette?.let { palette ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                onClick = {
-                                    viewModel.syncFromStudioPalette(palette)
-                                    onSyncPaletteToGlass?.invoke(palette)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.sync_palette_to_studio))
-                            }
                         }
                     }
                 }
-            }
-            item {
-                GlassifySection(
-                    options = options,
-                    pairGlassOnSave = state.pairGlassOnSave,
-                    viewModel = viewModel,
-                    liveGlassLookProvider = liveGlassLookProvider,
-                )
-            }
-            item {
-                Section(stringResource(R.string.fixed_icon_shape)) {
-                    FixedShapePicker(options.fixedShape, viewModel::setFixedShape, state.fixedBackgroundName, onPickFixedBackground, viewModel::clearFixedBackground)
-                    Hint(stringResource(R.string.fixed_shape_section_detail))
-                }
-            }
-            if (!options.effectiveFixedShape.isOriginal || options.glassIconMode != GlassIconMode.OFF) {
-                item {
-                    FixedIconCompositionSection(
-                        options,
-                        fixedPreviewIconChoices,
-                        viewModel,
-                        state.wallpaperPalette,
-                        hasCalendar = summary.hasCalendar,
-                        hasClock = summary.hasClock,
-                    )
-                }
-            }
-            item {
-                SectionHeader(stringResource(R.string.manual_replacement), stringResource(R.string.system_apps_detail))
-            }
-            if (state.visibleSystemApps.isEmpty()) {
-                item { Hint(stringResource(R.string.no_visible_system_apps)) }
-            } else {
-                item {
-                    CollapsibleAppsHeader(
-                        title = stringResource(R.string.system_apps),
-                        expanded = systemAppsExpanded,
-                        detail = pluralStringResource(R.plurals.launcher_apps_ready, state.visibleSystemApps.size, state.visibleSystemApps.size),
-                        onClick = { systemAppsExpanded = !systemAppsExpanded },
-                    )
-                }
-                if (systemAppsExpanded) {
-                    items(state.visibleSystemApps.chunked(AppGridColumns), key = { row -> row.joinToString(",") { "system:${it.id}" } }) { row ->
-                        AppGridRow(row.size) {
-                            row.forEach { app ->
-                                val key = PorterViewModel.systemContrastKey(app.id)
-                                SystemAppGridCell(
-                                    app = app,
-                                    sourceId = state.assignments[app.id],
-                                    thumbnailId = viewModel.resolveSourceId(key),
-                                    fallbackEnabled = options.generateMissingAppIcons,
-                                    tintColor = options.fixedTintColor,
-                                    tintStrength = options.fixedTintStrength,
-                                    curve = state.iconCurves[key] ?: GrayscaleCurve(),
-                                    fixedOptions = options,
-                                    selected = key in state.selectedGridKeys,
-                                    viewModel = viewModel,
-                                    onClick = {
-                                        if (state.selectedGridKeys.isEmpty()) pickerSystemAppId = app.id else viewModel.toggleGridSelection(key)
-                                    },
-                                    onLongClick = {
-                                        if (state.selectedGridKeys.isEmpty()) viewModel.startGridSelection(key) else viewModel.toggleGridSelection(key)
-                                    },
+                else -> {
+                    item {
+                        Section(stringResource(R.string.theme_info)) {
+                            OutlinedTextField(state.labelZh, viewModel::setLabelZh, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.name_chinese)) }, singleLine = true)
+                            OutlinedTextField(state.labelEn, viewModel::setLabelEn, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.name_english)) }, singleLine = true)
+                            OutlinedTextField(state.author, viewModel::setAuthor, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.author)) }, singleLine = true)
+                            OutlinedTextField(state.intro, viewModel::setIntro, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.description)) }, maxLines = 4)
+                        }
+                    }
+                    item {
+                        Section(stringResource(R.string.output)) {
+                            OutlinedTextField(state.outputName, viewModel::setOutputName, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.file_name)) }, singleLine = true)
+                            if (state.hasFileAccess) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        StorageAccess.friendlyPath(state.outputDir),
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.StartEllipsis,
+                                    )
+                                    TextButton(onClick = onChooseOutputFolder) { Text(stringResource(R.string.change_folder)) }
+                                }
+                                Hint(stringResource(R.string.replace_file_hint))
+                            } else {
+                                Hint(stringResource(R.string.choose_save_each_time))
+                                TextButton(onClick = onRequestAccess) { Text(stringResource(R.string.allow_all_files_access)) }
+                            }
+                        }
+                    }
+                    item {
+                        Section(stringResource(R.string.options)) {
+                            SwitchRow(
+                                stringResource(StudioR.string.pair_glass_on_save),
+                                stringResource(StudioR.string.pair_glass_on_save_detail),
+                                state.pairGlassOnSave,
+                                viewModel::setPairGlassOnSave,
+                            )
+                            SwitchRow(
+                                stringResource(R.string.installed_apps_only),
+                                stringResource(R.string.installed_apps_detail, summary.installedPackages, summary.packageCount),
+                                options.onlyInstalledApps,
+                                viewModel::setOnlyInstalled,
+                            )
+                            SwitchRow(
+                                stringResource(R.string.generate_dynamic_icons),
+                                stringResource(R.string.generate_dynamic_icons_detail),
+                                options.generateMissingDynamicIcons,
+                                viewModel::setGenerateDynamic,
+                            )
+                            SwitchRow(
+                                stringResource(R.string.generate_missing_app_icons),
+                                stringResource(R.string.generate_missing_app_icons_detail),
+                                options.generateMissingAppIcons,
+                                viewModel::setGenerateMissingAppIcons,
+                            )
+                            if (options.generateMissingAppIcons) {
+                                SwitchRow(
+                                    stringResource(R.string.generated_icon_own_background),
+                                    stringResource(R.string.generated_icon_own_background_detail),
+                                    options.generatedIconOwnBackground,
+                                    viewModel::setGeneratedIconOwnBackground,
                                 )
                             }
                         }
-                    }
-                }
-            }
-            item {
-                CollapsibleUserAppsHeader(
-                    expanded = state.userAppsExpanded,
-                    loading = state.userAppsLoading,
-                    loaded = state.userAppsLoaded,
-                    count = state.userApps.size,
-                    onClick = viewModel::toggleUserApps,
-                )
-            }
-            if (state.userAppsExpanded && state.userAppsLoading) {
-                item {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.Center) {
-                        CircularProgressIndicator(Modifier.size(28.dp))
-                    }
-                }
-            }
-            if (state.userAppsExpanded && !state.userAppsLoading) {
-                items(state.userApps.chunked(AppGridColumns), key = { row -> row.joinToString(",") { "user:${it.stem}" } }) { row ->
-                    AppGridRow(row.size) {
-                        row.forEach { app ->
-                            val sourceId = state.userAssignments[app.stem] ?: state.userSuggestions[app.stem]
-                            val key = PorterViewModel.userContrastKey(app.stem)
-                            UserAppGridCell(
-                                app = app,
-                                sourceId = sourceId,
-                                manuallyAssigned = app.stem in state.userAssignments,
-                                fallbackEnabled = options.generateMissingAppIcons,
-                                tintColor = options.fixedTintColor,
-                                tintStrength = options.fixedTintStrength,
-                                curve = state.iconCurves[key] ?: GrayscaleCurve(),
-                                fixedOptions = options,
-                                selected = key in state.selectedGridKeys,
-                                viewModel = viewModel,
-                                onClick = {
-                                    if (state.selectedGridKeys.isEmpty()) pickerUserStem = app.stem else viewModel.toggleGridSelection(key)
-                                },
-                                onLongClick = {
-                                    if (state.selectedGridKeys.isEmpty()) viewModel.startGridSelection(key) else viewModel.toggleGridSelection(key)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            item {
-                Section(stringResource(R.string.options)) {
-                    SwitchRow(
-                        stringResource(R.string.installed_apps_only),
-                        stringResource(R.string.installed_apps_detail, summary.installedPackages, summary.packageCount),
-                        options.onlyInstalledApps,
-                        viewModel::setOnlyInstalled,
-                    )
-                    SwitchRow(
-                        stringResource(R.string.generate_dynamic_icons),
-                        stringResource(R.string.generate_dynamic_icons_detail),
-                        options.generateMissingDynamicIcons,
-                        viewModel::setGenerateDynamic,
-                    )
-                    SwitchRow(
-                        stringResource(R.string.generate_missing_app_icons),
-                        stringResource(R.string.generate_missing_app_icons_detail),
-                        options.generateMissingAppIcons,
-                        viewModel::setGenerateMissingAppIcons,
-                    )
-                    if (options.generateMissingAppIcons) {
-                        SwitchRow(
-                            stringResource(R.string.generated_icon_own_background),
-                            stringResource(R.string.generated_icon_own_background_detail),
-                            options.generatedIconOwnBackground,
-                            viewModel::setGeneratedIconOwnBackground,
-                        )
                     }
                 }
             }
@@ -1534,45 +1633,6 @@ private fun FixedShapePicker(
     }
 }
 
-@Composable
-private fun FixedIconCompositionSection(
-    options: com.nathanhanapps.nebulaThemePorter.core.BuildOptions,
-    previewIconChoices: List<String>,
-    viewModel: PorterViewModel,
-    wallpaperPalette: List<Long>,
-    hasCalendar: Boolean,
-    hasClock: Boolean,
-) {
-    Section(stringResource(R.string.fixed_icon_composition)) {
-        FixedIconPreviewGrid(options, previewIconChoices, viewModel, hasCalendar, hasClock)
-        ChoiceChips(
-            listOf(
-                FixedIconComposition.OVERLAY to stringResource(R.string.fixed_comp_overlay),
-                FixedIconComposition.COVER to stringResource(R.string.fixed_comp_cover),
-                FixedIconComposition.CLIP to stringResource(R.string.fixed_comp_clip),
-            ),
-            options.fixedComposition,
-            viewModel::setFixedComposition,
-        )
-        Hint(
-            when (options.fixedComposition) {
-                FixedIconComposition.OVERLAY -> stringResource(R.string.fixed_comp_overlay_detail)
-                FixedIconComposition.COVER -> stringResource(R.string.fixed_comp_cover_detail)
-                FixedIconComposition.CLIP -> stringResource(R.string.fixed_comp_clip_detail)
-            },
-        )
-        if (options.fixedComposition == FixedIconComposition.OVERLAY) {
-            Text(stringResource(R.string.fixed_icon_alpha, (options.fixedIconAlpha * 100).roundToInt()), style = MaterialTheme.typography.labelLarge)
-            Slider(options.fixedIconAlpha, viewModel::setFixedIconAlpha, valueRange = 0f..1f)
-        }
-        FixedIconSizeControls(options, viewModel)
-        FixedTintPaletteControls(options, wallpaperPalette, viewModel)
-    }
-}
-
-/** Icon size and background size folded together behind one collapsed toggle, since they're adjusted together far
- * less often than composition/tint - keeping both expanded by default just pushed those more common controls
- * further down the section for no benefit. */
 @Composable
 private fun FixedIconSizeControls(options: com.nathanhanapps.nebulaThemePorter.core.BuildOptions, viewModel: PorterViewModel) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -2328,7 +2388,7 @@ private fun DoneScreen(state: PorterState, onAdjust: () -> Unit, onHome: () -> U
     val canOpenThemes = remember { themesAppIntent(context) != null }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
-            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp),
+            modifier = Modifier.fillMaxSize().padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -2386,7 +2446,7 @@ private fun DoneScreen(state: PorterState, onAdjust: () -> Unit, onHome: () -> U
 @Composable
 private fun ErrorScreen(message: String, onHome: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
@@ -2411,62 +2471,73 @@ private fun formatBytes(bytes: Long): String =
     if (bytes >= 1024 * 1024) String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0)) else "${bytes / 1024} KB"
 
 @Composable
-private fun GlassifySection(
+private fun IconAppearanceSection(
     options: BuildOptions,
-    pairGlassOnSave: Boolean,
+    wallpaperPalette: List<Long>,
     viewModel: PorterViewModel,
     liveGlassLookProvider: () -> GlobalStyle,
 ) {
     val spec = options.glassSpec
-    Section(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_icons_title)) {
-        ChoiceChips(
-            listOf(
-                GlassIconMode.OFF to stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_off),
-                GlassIconMode.BAKED_ZMTP to stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_baked),
-                GlassIconMode.XPOSED_LIVE to stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_xposed),
-            ),
-            options.glassIconMode,
-            viewModel::setGlassIconMode,
-        )
-        Hint(
-            when (options.glassIconMode) {
-                GlassIconMode.OFF -> stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_off_detail)
-                GlassIconMode.BAKED_ZMTP -> stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_baked_detail)
-                GlassIconMode.XPOSED_LIVE -> stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_mode_xposed_detail)
-            },
-        )
-        if (options.glassIconMode == GlassIconMode.BAKED_ZMTP) {
-            Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_frost, spec.frost), style = MaterialTheme.typography.labelLarge)
-            Slider(spec.frost.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(frost = v.roundToInt()) } }, valueRange = 0f..200f)
+    Section(stringResource(StudioR.string.icon_appearance_optics_title)) {
+        when (options.glassIconMode) {
+            GlassIconMode.BAKED_ZMTP -> {
+                Text(stringResource(StudioR.string.glassify_frost, spec.frost), style = MaterialTheme.typography.labelLarge)
+                Slider(spec.frost.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(frost = v.roundToInt()) } }, valueRange = 0f..200f)
 
-            Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_glow, spec.glow), style = MaterialTheme.typography.labelLarge)
-            Slider(spec.glow.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(glow = v.roundToInt()) } }, valueRange = 0f..300f)
+                Text(stringResource(StudioR.string.glassify_glow, spec.glow), style = MaterialTheme.typography.labelLarge)
+                Slider(spec.glow.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(glow = v.roundToInt()) } }, valueRange = 0f..300f)
 
-            Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_angle, spec.glowAngle), style = MaterialTheme.typography.labelLarge)
-            Slider(spec.glowAngle.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(glowAngle = v.roundToInt() % 360) } }, valueRange = 0f..359f)
+                Text(stringResource(StudioR.string.glassify_angle, spec.glowAngle), style = MaterialTheme.typography.labelLarge)
+                Slider(spec.glowAngle.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(glowAngle = v.roundToInt() % 360) } }, valueRange = 0f..359f)
 
-            Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_body_alpha, spec.bodyAlpha), style = MaterialTheme.typography.labelLarge)
-            Slider(spec.bodyAlpha.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(bodyAlpha = v.roundToInt()) } }, valueRange = 15f..95f)
+                Text(stringResource(StudioR.string.glassify_body_alpha, spec.bodyAlpha), style = MaterialTheme.typography.labelLarge)
+                Slider(spec.bodyAlpha.toFloat(), { v -> viewModel.updateGlassSpec { it.copy(bodyAlpha = v.roundToInt()) } }, valueRange = 15f..95f)
 
-            SwitchRow(
-                title = stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_wallpaper_backed),
-                detail = stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_wallpaper_backed_detail),
-                checked = spec.wallpaperBacked,
-                onChange = { on -> viewModel.updateGlassSpec { it.copy(wallpaperBacked = on) } },
-            )
-            FilledTonalButton(
-                onClick = { viewModel.syncGlassSpecFromLiveLook(liveGlassLookProvider()) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(com.nathanhanapps.nebulathemestudio.R.string.glassify_match_live_look))
+                SwitchRow(
+                    title = stringResource(StudioR.string.glassify_wallpaper_backed),
+                    detail = stringResource(StudioR.string.glassify_wallpaper_backed_detail),
+                    checked = spec.wallpaperBacked,
+                    onChange = { on -> viewModel.updateGlassSpec { it.copy(wallpaperBacked = on) } },
+                )
+                FilledTonalButton(
+                    onClick = { viewModel.syncGlassSpecFromLiveLook(liveGlassLookProvider()) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(StudioR.string.glassify_match_live_look))
+                }
+                FixedIconSizeControls(options, viewModel)
+                FixedTintPaletteControls(options, wallpaperPalette, viewModel)
+            }
+            GlassIconMode.XPOSED_LIVE -> {
+                Text(stringResource(R.string.fixed_icon_size, (options.fixedIconScale * 100).roundToInt()), style = MaterialTheme.typography.labelLarge)
+                Slider(options.fixedIconScale, viewModel::setFixedIconScale, valueRange = 0.25f..1.25f)
+                FixedTintPaletteControls(options, wallpaperPalette, viewModel)
+            }
+            GlassIconMode.OFF -> {
+                ChoiceChips(
+                    listOf(
+                        FixedIconComposition.OVERLAY to stringResource(R.string.fixed_comp_overlay),
+                        FixedIconComposition.COVER to stringResource(R.string.fixed_comp_cover),
+                        FixedIconComposition.CLIP to stringResource(R.string.fixed_comp_clip),
+                    ),
+                    options.fixedComposition,
+                    viewModel::setFixedComposition,
+                )
+                Hint(
+                    when (options.fixedComposition) {
+                        FixedIconComposition.OVERLAY -> stringResource(R.string.fixed_comp_overlay_detail)
+                        FixedIconComposition.COVER -> stringResource(R.string.fixed_comp_cover_detail)
+                        FixedIconComposition.CLIP -> stringResource(R.string.fixed_comp_clip_detail)
+                    },
+                )
+                if (options.fixedComposition == FixedIconComposition.OVERLAY) {
+                    Text(stringResource(R.string.fixed_icon_alpha, (options.fixedIconAlpha * 100).roundToInt()), style = MaterialTheme.typography.labelLarge)
+                    Slider(options.fixedIconAlpha, viewModel::setFixedIconAlpha, valueRange = 0f..1f)
+                }
+                FixedIconSizeControls(options, viewModel)
+                FixedTintPaletteControls(options, wallpaperPalette, viewModel)
             }
         }
-        SwitchRow(
-            title = stringResource(com.nathanhanapps.nebulathemestudio.R.string.pair_glass_on_save),
-            detail = stringResource(com.nathanhanapps.nebulathemestudio.R.string.pair_glass_on_save_detail),
-            checked = pairGlassOnSave,
-            onChange = viewModel::setPairGlassOnSave,
-        )
     }
 }
 

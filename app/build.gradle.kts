@@ -12,7 +12,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 1
-        versionName = "2.0.0-alpha1"
+        versionName = "2.0.0"
 
         // Nubia/ZTE devices are all arm64; skip bundling other ABIs' native libs.
         ndk {

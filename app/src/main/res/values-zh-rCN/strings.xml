@@ -1,14 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="studio_app_name">星云主题工坊</string>
-    <string name="tab_studio">工坊</string>
-    <string name="tab_theme_icons">主题与图标</string>
+    <string name="tab_themes">主题工坊</string>
     <string name="tab_liquid_glass">液态玻璃</string>
+    <string name="tab_apply_sync">全局生效</string>
+
+    <string name="cfg_tab_icons">图标</string>
+    <string name="cfg_tab_wallpaper">壁纸</string>
+    <string name="cfg_tab_apps">应用</string>
+    <string name="cfg_tab_export">导出</string>
 
     <string name="studio_status_xposed_on">Xposed 已激活</string>
     <string name="studio_status_rootless">免 Root .zmtp 模式</string>
-    <string name="studio_hero_subtitle">为 NebulaAIOS 打造的一体化图标包移植、琉璃化图标与 ColorOS 风格液态玻璃工坊。</string>
     <string name="studio_rootless_hint">Xposed 未激活 — 实时系统钩子需要 Vector/LSPosed，离线 .zmtp 琉璃化图标与实时预览无需 Root 即可使用。</string>
+    <string name="themes_empty_projects">暂无已保存方案。从上方导入图标包或 .mtz 主题即可开始定制。</string>
+    <string name="apply_status_title">系统模块与快捷操作</string>
+    <string name="apply_active_detail">Xposed 实时钩子已连接，参数修改将实时同步至桌面与系统界面。</string>
 
     <string name="palette_sync_title">壁纸与调色同步</string>
     <string name="palette_sync_detail">从当前壁纸提取协调色板，一键同步至图标底板与液态玻璃预设。</string>
@@ -21,6 +28,8 @@
     <string name="sync_palette_to_studio">同步壁纸色板到玻璃与图标</string>
 
     <string name="glassify_icons_title">图标琉璃化</string>
+    <string name="icon_style_preview_title">图标风格与实时预览</string>
+    <string name="icon_appearance_optics_title">外观与光学细节</string>
     <string name="glassify_mode_off">经典底板</string>
     <string name="glassify_mode_baked">烘焙玻璃 (.zmtp)</string>
     <string name="glassify_mode_xposed">实时 Xposed 玻璃</string>

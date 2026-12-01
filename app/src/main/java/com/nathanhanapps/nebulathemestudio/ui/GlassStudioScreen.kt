@@ -2,11 +2,7 @@
 
 package com.nathanhanapps.nebulathemestudio.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,20 +34,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,9 +70,6 @@ import dev.nebula.glass.ui.InkPicker
 import dev.nebula.glass.ui.L
 import dev.nebula.glass.ui.Palette
 import dev.nebula.glass.ui.PreviewStage
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val SYSTEM_UI_PKG = "com.android.systemui"
@@ -93,54 +79,52 @@ private const val LOCK_EDITOR_CLASS = "com.zte.mifavor.keyguard.personalclock.My
 fun GlassStudioScreen(viewModel: GlassViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val snackbar = remember { SnackbarHostState() }
     var showScopeMenu by remember { mutableStateOf(false) }
     var showHexDialog by rememberSaveable { mutableStateOf(false) }
-    var showRestartConfirm by rememberSaveable { mutableStateOf(false) }
     var showResetConfirm by rememberSaveable { mutableStateOf(false) }
-    var showExportMenu by rememberSaveable { mutableStateOf(false) }
-    var showImportMenu by rememberSaveable { mutableStateOf(false) }
     var helpDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val pickImageForDropper = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let(viewModel::loadImageForPicker)
     }
-    val exportDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        val ok = runCatching {
-            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(viewModel.exportJson().toByteArray()) } != null
-        }.getOrDefault(false)
-        viewModel.postNotice(L(if (ok) "Settings exported" else "Export failed"))
-    }
-    val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        val raw = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-        }.getOrNull()
-        if (raw.isNullOrBlank()) viewModel.postNotice(L("Import failed"))
-        else viewModel.importJson(raw)
-    }
 
-    LaunchedEffect(state.notice) {
-        state.notice?.let { msg ->
-            snackbar.showSnackbar(msg)
-            viewModel.consumeNotice()
-        }
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            // Top Studio header + Scope selector + Optics/Apply segmented switcher.
+    Column(Modifier.fillMaxSize()) {
+            // Compact header: Title + All back chip (when scoped) + Light/Dark toggle chip + Scope menu.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    L("Liquid Glass"),
-                    style = MaterialTheme.typography.headlineSmall,
+                Row(
                     modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        L("Liquid Glass"),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (state.scope != null) {
+                        TextButton(onClick = { viewModel.setScope(null) }) {
+                            Text("← ${L("All")}", maxLines = 1)
+                        }
+                    }
+                }
+                FilterChip(
+                    selected = state.editingDark,
+                    onClick = { viewModel.setEditingDark(!state.editingDark) },
+                    label = {
+                        Text(
+                            if (state.editingDark) "☾ ${L("Dark theme")}" else "☀ ${L("Light theme")}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 )
                 Box {
                     FilterChip(
@@ -167,7 +151,6 @@ fun GlassStudioScreen(viewModel: GlassViewModel) {
                                 onClick = {
                                     showScopeMenu = false
                                     viewModel.setScope(s)
-                                    viewModel.setSubPage(0)
                                 },
                             )
                         }
@@ -175,107 +158,63 @@ fun GlassStudioScreen(viewModel: GlassViewModel) {
                 }
             }
 
-            SingleChoiceSegmentedButtonRow(
+            // Hardware-accelerated AGSL PreviewStage embedded via AndroidView.
+            val stageHeight = if (state.scope == null) 210.dp else 164.dp
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 10.dp),
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp)
+                    .height(stageHeight),
             ) {
-                SegmentedButton(
-                    selected = state.subPage == 0,
-                    onClick = { viewModel.setSubPage(0) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                ) { Text(L("Glass")) }
-                SegmentedButton(
-                    selected = state.subPage == 1,
-                    onClick = { viewModel.setSubPage(1) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                ) { Text(L("Apply to")) }
-            }
-
-            if (state.subPage == 0) {
-                // Hardware-accelerated AGSL PreviewStage embedded cleanly via AndroidView.
-                val stageHeight = if (state.scope == null) 252.dp else 196.dp
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 10.dp)
-                        .height(stageHeight),
-                ) {
-                    var renderedScope by remember { mutableStateOf<Any?>(Unit) }
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            PreviewStage(
-                                context = ctx,
-                                style = { s -> viewModel.previewStyle(s) },
-                                shapes = { viewModel.state.value.config.shapes },
-                                wallpaper = { viewModel.state.value.wallpaper },
-                                nightMode = { viewModel.state.value.editingDark },
-                                pick = { s -> viewModel.setScope(s) },
-                            ).apply {
-                                show(state.scope)
-                                renderedScope = state.scope
-                            }
-                        },
-                        update = { stage ->
-                            if (renderedScope != state.scope) {
-                                stage.show(state.scope)
-                                renderedScope = state.scope
-                            } else {
-                                stage.refresh()
-                            }
-                            // Read previewTick so Compose invalidates this AndroidView whenever settings/tilt change.
-                            state.previewTick
-                        },
-                    )
-                }
-
-                OpticsControlsList(
-                    state = state,
-                    viewModel = viewModel,
-                    onHelp = { title, body -> helpDialog = title to body },
-                    onOpenHex = { showHexDialog = true },
-                    onEyedropper = {
-                        if (state.wallpaper != null) viewModel.openInkPicker(state.colorChannel)
-                        else pickImageForDropper.launch("image/*")
-                    },
-                    onOpenNubiaLockEditor = {
-                        val ok = runCatching {
-                            context.startActivity(Intent().setClassName(SYSTEM_UI_PKG, LOCK_EDITOR_CLASS))
-                            true
-                        }.getOrDefault(false)
-                        if (!ok) {
-                            Toast.makeText(context, L("Long-press the lock screen to edit it"), Toast.LENGTH_SHORT).show()
+                var renderedScope by remember { mutableStateOf<Any?>(Unit) }
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        PreviewStage(
+                            context = ctx,
+                            style = { s -> viewModel.previewStyle(s) },
+                            shapes = { viewModel.state.value.config.shapes },
+                            wallpaper = { viewModel.state.value.wallpaper },
+                            nightMode = { viewModel.state.value.editingDark },
+                            pick = { s -> viewModel.setScope(s) },
+                        ).apply {
+                            show(state.scope)
+                            renderedScope = state.scope
                         }
                     },
-                )
-            } else {
-                ApplyControlsList(
-                    state = state,
-                    viewModel = viewModel,
-                    onRequestRestart = { showRestartConfirm = true },
-                    onRequestReset = { showResetConfirm = true },
-                    onExport = { showExportMenu = true },
-                    onImport = { showImportMenu = true },
-                    onGrantAllFiles = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")),
-                            )
+                    update = { stage ->
+                        if (renderedScope != state.scope) {
+                            stage.show(state.scope)
+                            renderedScope = state.scope
+                        } else {
+                            stage.refresh()
                         }
+                        state.previewTick
                     },
                 )
             }
-        }
 
-        SnackbarHost(
-            hostState = snackbar,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(16.dp),
-        )
+            OpticsControlsList(
+                state = state,
+                viewModel = viewModel,
+                onHelp = { title, body -> helpDialog = title to body },
+                onOpenHex = { showHexDialog = true },
+                onEyedropper = {
+                    if (state.wallpaper != null) viewModel.openInkPicker(state.colorChannel)
+                    else pickImageForDropper.launch("image/*")
+                },
+                onOpenNubiaLockEditor = {
+                    val ok = runCatching {
+                        context.startActivity(Intent().setClassName(SYSTEM_UI_PKG, LOCK_EDITOR_CLASS))
+                        true
+                    }.getOrDefault(false)
+                    if (!ok) {
+                        Toast.makeText(context, L("Long-press the lock screen to edit it"), Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRequestReset = { showResetConfirm = true },
+            )
     }
 
     if (state.showInkPicker && state.wallpaper != null) {
@@ -307,22 +246,6 @@ fun GlassStudioScreen(viewModel: GlassViewModel) {
         )
     }
 
-    if (showRestartConfirm) {
-        AlertDialog(
-            onDismissRequest = { showRestartConfirm = false },
-            title = { Text(L("Restart apps?")) },
-            text = { Text(L("System UI, launcher, lock screen and widget board restart. Needs root; the screen blanks briefly.")) },
-            confirmButton = {
-                TextButton(onClick = { showRestartConfirm = false; viewModel.restartScopedPackages() }) {
-                    Text(L("Restart"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRestartConfirm = false }) { Text(L("Cancel")) }
-            },
-        )
-    }
-
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
@@ -335,60 +258,6 @@ fun GlassStudioScreen(viewModel: GlassViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { showResetConfirm = false }) { Text(L("Cancel")) }
-            },
-        )
-    }
-
-    if (showExportMenu) {
-        AlertDialog(
-            onDismissRequest = { showExportMenu = false },
-            title = { Text(L("Export settings")) },
-            text = { Text(L("Export saves every setting: Light and Dark looks, every surface, switches, shapes and the lock screen layout.")) },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        showExportMenu = false
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        cm?.setPrimaryClip(ClipData.newPlainText("Nebula Theme Studio glass settings", viewModel.exportJson()))
-                        viewModel.postNotice(L("Settings copied"))
-                    }) { Text(L("Copy to clipboard")) }
-                    TextButton(onClick = {
-                        showExportMenu = false
-                        val name = "nebula-glass-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".json"
-                        runCatching { exportDocument.launch(name) }
-                            .onFailure { viewModel.postNotice(L("Export failed")) }
-                    }) { Text(L("Save as a file")) }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExportMenu = false }) { Text(L("Cancel")) }
-            },
-        )
-    }
-
-    if (showImportMenu) {
-        AlertDialog(
-            onDismissRequest = { showImportMenu = false },
-            title = { Text(L("Import settings")) },
-            text = { Text(L("Importing replaces all current settings.")) },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        showImportMenu = false
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-                        if (clip.isNullOrBlank()) viewModel.postNotice(L("Not a valid Nebula Theme Studio settings file"))
-                        else viewModel.importJson(clip)
-                    }) { Text(L("Paste from clipboard")) }
-                    TextButton(onClick = {
-                        showImportMenu = false
-                        runCatching { importDocument.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
-                            .onFailure { viewModel.postNotice(L("Import failed")) }
-                    }) { Text(L("Choose file")) }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showImportMenu = false }) { Text(L("Cancel")) }
             },
         )
     }
@@ -413,6 +282,7 @@ private fun OpticsControlsList(
     onOpenHex: () -> Unit,
     onEyedropper: () -> Unit,
     onOpenNubiaLockEditor: () -> Unit,
+    onRequestReset: () -> Unit,
 ) {
     val scope = state.scope
     val look = state.activeLook
@@ -433,39 +303,84 @@ private fun OpticsControlsList(
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 ) {
                     Text(
-                        L("Enable Nebula Theme Studio in Vector, then reopen this app."),
-                        modifier = Modifier.padding(14.dp),
+                        L("Xposed inactive — live preview active; enable in Vector for system hooks."),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
         }
 
-        if (scope in setOf(GlassSurface.FOLDER, GlassSurface.CONTROL_CENTER, GlassSurface.DOCK, GlassSurface.NOTIFICATION, GlassSurface.LOCK_WIDGET, GlassSurface.HOME_WIDGET)) {
+        if (scope != null) {
             item {
-                GlassCard(title = L("Shapes")) {
+                GlassCard(title = "${scopeLabel(scope)} · ${L("Surface settings")}") {
+                    GlassSwitchRow(
+                        title = L("Follow all surfaces"),
+                        checked = state.followsAll,
+                        subtitle = L("Uses the All surfaces look. Switch off to tune this one on its own."),
+                    ) { on ->
+                        viewModel.setFollowAll(on)
+                    }
                     when (scope) {
+                        GlassSurface.APP_ICONS -> {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            CornerRow(L("Icon corner"), shapes.iconCorner) { v -> viewModel.setShapes { copy(iconCorner = v) } }
+                            GlassSwitchRow(
+                                L("Featherweight icon skin (no refraction)"),
+                                shapes.iconSkinOnly,
+                            ) { on -> viewModel.setShapes { copy(iconSkinOnly = on) } }
+                        }
                         GlassSurface.HOME_WIDGET -> {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             TrimRow(L("Widget width"), shapes.widgetWidth) { v -> viewModel.setShapes { copy(widgetWidth = v) } }
                             TrimRow(L("Widget height"), shapes.widgetHeight) { v -> viewModel.setShapes { copy(widgetHeight = v) } }
                             CornerRow(L("Widget corner"), shapes.widgetCorner) { v -> viewModel.setShapes { copy(widgetCorner = v) } }
                         }
                         GlassSurface.FOLDER -> {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             TrimRow(L("Folder width"), shapes.folderWidth) { v -> viewModel.setShapes { copy(folderWidth = v) } }
                             TrimRow(L("Folder height"), shapes.folderHeight) { v -> viewModel.setShapes { copy(folderHeight = v) } }
                             CornerRow(L("Folder corner"), shapes.folderCorner) { v -> viewModel.setShapes { copy(folderCorner = v) } }
                         }
                         GlassSurface.CONTROL_CENTER -> {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             CornerRow(L("Tile corner"), shapes.tileCorner) { v -> viewModel.setShapes { copy(tileCorner = v) } }
                         }
                         GlassSurface.NOTIFICATION -> {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             CornerRow(L("Card corner"), shapes.cardCorner) { v -> viewModel.setShapes { copy(cardCorner = v) } }
                             CornerRow(L("Heads-up corner"), shapes.headsUpCorner) { v -> viewModel.setShapes { copy(headsUpCorner = v) } }
                         }
                         GlassSurface.LOCK_WIDGET -> {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             CornerRow(L("Notification corner"), shapes.lockCardCorner) { v -> viewModel.setShapes { copy(lockCardCorner = v) } }
+                            GlassSwitchRow(L("Widgets and shortcuts at bottom"), state.config.lock.bottomWidgets) { on ->
+                                viewModel.setLock { copy(bottomWidgets = on) }
+                            }
+                            GlassSwitchRow(L("Notifications at bottom"), state.config.lock.bottomNotifications) { on ->
+                                viewModel.setLock { copy(bottomNotifications = on) }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable(onClick = onOpenNubiaLockEditor)
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(L("Clock, date and custom text"), style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        L("Box size, boldness and wallpaper colour filters, in the lock screen editor"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         GlassSurface.DOCK -> {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             IntSliderRow(L("Dock width"), shapes.dockWidth, Shapes.MIN_DOCK_WIDTH..100, "${shapes.dockWidth}%") { v ->
                                 viewModel.setShapes { copy(dockWidth = v) }
                             }
@@ -476,77 +391,6 @@ private fun OpticsControlsList(
                         }
                         else -> Unit
                     }
-                }
-            }
-        }
-
-        if (scope == GlassSurface.LOCK_WIDGET) {
-            item {
-                GlassCard(title = L("Lock screen layout")) {
-                    GlassSwitchRow(L("Widgets and shortcuts at bottom"), state.config.lock.bottomWidgets) { on ->
-                        viewModel.setLock { copy(bottomWidgets = on) }
-                    }
-                    GlassSwitchRow(L("Notifications at bottom"), state.config.lock.bottomNotifications) { on ->
-                        viewModel.setLock { copy(bottomNotifications = on) }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.small)
-                            .clickable(onClick = onOpenNubiaLockEditor)
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(L("Clock, date and custom text"), style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                L("Box size, boldness and wallpaper colour filters, in the lock screen editor"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-
-        if (scope != null) {
-            item {
-                GlassCard {
-                    GlassSwitchRow(
-                        title = L("Follow all surfaces"),
-                        checked = state.followsAll,
-                        subtitle = L("Uses the All surfaces look. Switch off to tune this one on its own."),
-                    ) { on ->
-                        viewModel.setFollowAll(on)
-                    }
-                }
-            }
-        }
-
-        item {
-            GlassCard(
-                title = L("Theme preset"),
-                trailing = {
-                    TextButton(onClick = viewModel::copyFromOppositePreset) {
-                        Text(if (state.editingDark) L("Copy from Light") else L("Copy from Dark"))
-                    }
-                },
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !state.editingDark,
-                        onClick = { viewModel.setEditingDark(false) },
-                        label = { Text("☀ ${L("Light theme")}") },
-                        modifier = Modifier.weight(1f),
-                    )
-                    FilterChip(
-                        selected = state.editingDark,
-                        onClick = { viewModel.setEditingDark(true) },
-                        label = { Text("☾ ${L("Dark theme")}") },
-                        modifier = Modifier.weight(1f),
-                    )
                 }
             }
         }
@@ -562,12 +406,17 @@ private fun OpticsControlsList(
                 )
             }
             item {
-                GlassCard {
+                GlassCard(title = L("Blur & lighting")) {
                     IntSliderRow(L("Blur"), look.blur, 0..GlobalStyle.MAX_BLUR, "${look.blur}%") { v ->
                         viewModel.editLook { copy(blur = v) }
                     }
                     IntSliderRow(L("Glow"), look.glow, 0..GlobalStyle.MAX_GLOW, "${look.glow}%") { v ->
                         viewModel.editLook { copy(glow = v) }
+                    }
+                    if (scope?.hasDim != false) {
+                        IntSliderRow(L("Dim"), look.dim, 0..GlobalStyle.MAX_DIM, "${look.dim}%") { v ->
+                            viewModel.editLook { copy(dim = v) }
+                        }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(L("Glow direction"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
@@ -595,15 +444,17 @@ private fun OpticsControlsList(
                     IntSliderRow(L("Glow angle"), look.glowAngle, 0..GlobalStyle.MAX_GLOW_ANGLE, "${look.glowAngle}°") { v ->
                         viewModel.editLook { copy(glowAngle = v) }
                     }
-                    if (scope?.hasDim != false) {
-                        IntSliderRow(L("Dim"), look.dim, 0..GlobalStyle.MAX_DIM, "${look.dim}%") { v ->
-                            viewModel.editLook { copy(dim = v) }
-                        }
-                    }
                 }
             }
             item {
-                GlassCard(title = L("Optics")) {
+                GlassCard(
+                    title = L("Lens optics"),
+                    trailing = {
+                        TextButton(onClick = viewModel::copyFromOppositePreset) {
+                            Text(if (state.editingDark) L("Copy from Light") else L("Copy from Dark"))
+                        }
+                    },
+                ) {
                     if (scope == null || scope.hasLensOptics) {
                         IntSliderRow(L("Refraction"), look.refraction, 0..GlobalStyle.MAX_REFRACTION, "${look.refraction}%") { v ->
                             viewModel.editLook { copy(refraction = v) }
@@ -620,10 +471,13 @@ private fun OpticsControlsList(
                     IntSliderRow(L("Frost"), look.frost, 0..GlobalStyle.MAX_FROST, "${look.frost}%") { v ->
                         viewModel.editLook { copy(frost = v) }
                     }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = onRequestReset) { Text(L("Reset look")) }
+                    }
                 }
             }
         }
-        item { Spacer(Modifier.height(12.dp)) }
+        item { Spacer(Modifier.height(10.dp)) }
     }
 }
 
@@ -639,7 +493,7 @@ private fun StyleChannelsCard(
     val hsv = remember(activeColor) { FloatArray(3).also { android.graphics.Color.colorToHSV(activeColor, it) } }
 
     GlassCard(
-        title = L("Colour channels"),
+        title = L("Colour & tint"),
         trailing = {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (state.colorChannel != GlassUiState.CH_ACCENT) {
@@ -735,117 +589,6 @@ private fun StyleChannelsCard(
                     Icon(painterResource(R.drawable.ic_dropper), contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(L("Pick from the wallpaper or an image"))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ApplyControlsList(
-    state: GlassUiState,
-    viewModel: GlassViewModel,
-    onRequestRestart: () -> Unit,
-    onRequestReset: () -> Unit,
-    onExport: () -> Unit,
-    onImport: () -> Unit,
-    onGrantAllFiles: () -> Unit,
-) {
-    val areas = remember {
-        listOf(
-            L("Home screen") to listOf(GlassSurface.FOLDER, GlassSurface.POPUP, GlassSurface.HOME_CLOCK, GlassSurface.HOME_WIDGET),
-            L("Dock") to listOf(GlassSurface.DOCK),
-            L("Widget board") to listOf(GlassSurface.WIDGET_BOARD),
-            L("Lock screen") to listOf(GlassSurface.LOCK_CLOCK, GlassSurface.LOCK_WIDGET, GlassSurface.LOCK_SHORTCUT, GlassSurface.LOCK_CARD),
-            L("Notifications") to listOf(GlassSurface.NOTIFICATION),
-            L("Control centre") to listOf(GlassSurface.CONTROL_CENTER),
-        )
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            GlassCard {
-                areas.forEachIndexed { idx, (areaTitle, surfaces) ->
-                    var expanded by rememberSaveable(areaTitle) { mutableStateOf(false) }
-                    val anyOn = surfaces.any { state.config.isOn(it) }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (surfaces.size > 1) expanded = !expanded
-                                else viewModel.setSurfacesEnabled(surfaces, !anyOn)
-                            }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(areaTitle, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        if (surfaces.size > 1) {
-                            Text(if (expanded) "⌃" else "⌄", modifier = Modifier.padding(horizontal = 10.dp))
-                        }
-                        Switch(
-                            checked = anyOn,
-                            onCheckedChange = { on -> viewModel.setSurfacesEnabled(surfaces, on) },
-                        )
-                    }
-                    if (expanded && surfaces.size > 1) {
-                        surfaces.forEach { surface ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, top = 2.dp, bottom = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(surface.title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                Switch(
-                                    checked = state.config.isOn(surface),
-                                    onCheckedChange = { on -> viewModel.setSurfacesEnabled(listOf(surface), on) },
-                                )
-                            }
-                        }
-                    }
-                    if (idx < areas.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-            }
-        }
-
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(onClick = onRequestRestart, modifier = Modifier.weight(1f).height(48.dp)) {
-                    Icon(painterResource(R.drawable.ic_restart), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(L("Restart apps"))
-                }
-                OutlinedButton(onClick = onRequestReset, modifier = Modifier.weight(1f).height(48.dp)) {
-                    Icon(painterResource(R.drawable.ic_reset), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(L("Reset look"))
-                }
-            }
-        }
-
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(onClick = onExport, modifier = Modifier.weight(1f).height(48.dp)) {
-                    Icon(painterResource(R.drawable.ic_export), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(L("Export settings"))
-                }
-                OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f).height(48.dp)) {
-                    Icon(painterResource(R.drawable.ic_import), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(L("Import settings"))
-                }
-            }
-        }
-
-        if (state.wallpaper == null) {
-            item {
-                TextButton(onClick = onGrantAllFiles, modifier = Modifier.fillMaxWidth()) {
-                    Text(L("Use my real wallpaper in previews and the eyedropper"))
                 }
             }
         }
@@ -1008,6 +751,7 @@ private fun HexColorDialog(initialHex: String, onApply: (Int) -> Unit, onDismiss
 }
 
 private fun scopeLabel(s: GlassSurface?) = when (s) {
+    GlassSurface.APP_ICONS -> L("App icons")
     GlassSurface.FOLDER -> L("Folders")
     GlassSurface.HOME_WIDGET -> L("Home widgets")
     GlassSurface.DOCK -> L("Dock panel")

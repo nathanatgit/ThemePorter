@@ -115,6 +115,7 @@ object Looks {
     }
 
     fun bevelPx(s: Surface, dp: Float): Float = when (s) {
+        Surface.APP_ICONS -> 7 * dp
         Surface.FOLDER -> 10 * dp
         Surface.POPUP -> 8 * dp
         Surface.HOME_WIDGET -> 10 * dp
@@ -123,6 +124,7 @@ object Looks {
     }
 
     fun refractionPx(s: Surface, dp: Float): Float = when (s) {
+        Surface.APP_ICONS -> 14 * dp
         Surface.FOLDER -> 18 * dp
         Surface.POPUP -> 14 * dp
         Surface.HOME_WIDGET -> 16 * dp
@@ -131,6 +133,7 @@ object Looks {
     }
 
     fun dispersionOf(s: Surface): Float = when (s) {
+        Surface.APP_ICONS -> 0.05f
         Surface.FOLDER -> 0.05f
         Surface.POPUP -> 0.04f
         Surface.HOME_WIDGET -> 0.04f
@@ -139,6 +142,7 @@ object Looks {
     }
 
     fun saturationOf(s: Surface): Float = when (s) {
+        Surface.APP_ICONS -> 185f
         Surface.FOLDER -> 190f
         Surface.POPUP -> 170f
         Surface.HOME_WIDGET -> 175f
@@ -153,7 +157,7 @@ object Looks {
         blurAmount = when (s) {
             Surface.POPUP -> 0.8f
             Surface.DOCK -> 0.5f
-            Surface.FOLDER, Surface.HOME_WIDGET -> 0.0625f
+            Surface.APP_ICONS, Surface.FOLDER, Surface.HOME_WIDGET -> 0.0625f
             else -> 0.9f
         }
         bevelWidth = bevelPx(s, dp)
@@ -166,6 +170,7 @@ object Looks {
     }
 
     fun tint(s: Surface, night: Boolean): Int = when (s) {
+        Surface.APP_ICONS -> if (dark(night)) 0x3014161C else 0x34FFFFFF
         Surface.FOLDER -> if (dark(night)) 0x3618181C else 0x38FFFFFF
         Surface.POPUP -> if (dark(night)) 0xB82A2A2E.toInt() else 0xB8F7F7F9.toInt()
         Surface.DOCK -> if (dark(night)) 0x26101014 else 0x22FFFFFF
@@ -177,6 +182,7 @@ object Looks {
     }
 
     fun specular(s: Surface): Float = when (s) {
+        Surface.APP_ICONS -> 0.95f
         Surface.FOLDER -> 0.8f
         Surface.POPUP -> 0.7f
         Surface.DOCK -> 1f
@@ -189,7 +195,8 @@ object Looks {
     }
 
     /** Built-in blur override in px, or null when the lens uses its blurAmount default. */
-    fun blurOverride(s: Surface): Float? = if (s == Surface.FOLDER || s == Surface.HOME_WIDGET || s == Surface.DOCK) FOLDER_PREBLUR_PX else null
+    fun blurOverride(s: Surface): Float? =
+        if (s == Surface.APP_ICONS || s == Surface.FOLDER || s == Surface.HOME_WIDGET || s == Surface.DOCK) FOLDER_PREBLUR_PX else null
 
     /**
      * Apply the current user settings for [s] to [lens].

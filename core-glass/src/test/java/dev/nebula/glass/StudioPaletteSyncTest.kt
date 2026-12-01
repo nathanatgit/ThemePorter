@@ -75,4 +75,20 @@ class StudioPaletteSyncTest {
         val (x180, y180) = GlassIconPlate.lightVector(180)
         assertTrue(abs(x180) < 1e-4f && abs(y180 + 1f) < 1e-4f)
     }
+
+    @Test
+    fun `app icons surface and shapes serialize cleanly`() {
+        val defaults = GlassConfig.defaults()
+        assertEquals(false, defaults.isOn(Surface.APP_ICONS))
+        assertTrue(Surface.APP_ICONS in Surface.PANELS)
+
+        val edited = defaults.copy(
+            on = defaults.on + (Surface.APP_ICONS to true),
+            shapes = defaults.shapes.copy(iconCorner = 18, iconSkinOnly = true),
+        )
+        val restored = GlassConfig.parse(edited.toJson())
+        assertTrue(restored.isOn(Surface.APP_ICONS))
+        assertEquals(18, restored.shapes.corner(Surface.APP_ICONS))
+        assertTrue(restored.shapes.iconSkinOnly)
+    }
 }

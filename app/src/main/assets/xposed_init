@@ -1,6 +1,7 @@
 dev.nebula.glass.hook.ModulePath
 dev.nebula.glass.hook.LauncherDock
 dev.nebula.glass.hook.LauncherFolders
+dev.nebula.glass.hook.LauncherIcons
 dev.nebula.glass.hook.LauncherPopup
 dev.nebula.glass.hook.LauncherWidgets
 dev.nebula.glass.hook.KeyguardGlass
@@ -8,8 +9,5 @@ dev.nebula.glass.hook.SystemUiPanels
 dev.nebula.glass.hook.KeyguardText
 dev.nebula.glass.hook.LockArrange
 dev.nebula.glass.hook.LauncherClock
-dev.nebula.glass.hook.LauncherTrace
-dev.nebula.glass.hook.KeyguardTrace
-dev.nebula.glass.hook.BoardTrace
 dev.nebula.glass.hook.BoardGlass
 dev.nebula.glass.hook.BoardBackdrop
