@@ -1,7 +1,7 @@
 # Nebula Theme Studio — Combine & Architecture Plan
 
 - **Status:** Code & Automated Verification Complete (`P0`–`P6`) — Installed on NX733J, Awaiting On-Device Visual Confirmation (`P4-2`, `P6-1`)
-- **Target Product:** **Nebula Theme Studio** (`applicationId = com.nathanhanapps.nebulathemestudio`)
+- **Target Product:** **Nebula Theme Studio** / **星云Studio** (`applicationId = com.nathanhanapps.nebulathemestudio`)
 - **Source Baselines:**
 - **nebulaColorize (`v0.2.0`)**: local `master` / `remotes/themeporter/nebula-colorize` (`243a7d3`) — Xposed Liquid Glass module (`xposed-android/`, Kotlin package `dev.nebula.glass.*`)
 - **nebulaThemePorter (`v1.4.0`)**: `remotes/themeporter/master` (`6c8538a`) — Offline `.zmtp` icon pack & `.mtz` converter (`app/`, Kotlin package `com.nathanhanapps.nebulaThemePorter.*`)

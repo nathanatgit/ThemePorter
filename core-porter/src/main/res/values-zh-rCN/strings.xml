@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">星云主题助手</string>
-    <string name="home_title">星云主题助手</string>
+    <string name="app_name">星云Studio</string>
+    <string name="home_title">星云Studio</string>
     <string name="home_tagline">在手机本地将图标包和 HyperOS 主题转换为 NebulaAIOS 主题。</string>
     <string name="last_crash_title">应用上次意外停止</string>
     <string name="dismiss">忽略</string>
