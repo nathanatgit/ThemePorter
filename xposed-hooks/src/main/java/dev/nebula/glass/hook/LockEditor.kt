@@ -523,7 +523,7 @@ internal object LockEditor {
         /** Draws a true refractive Liquid Glass capsule over `phone_frame` (falling back to GlassSkin). */
         private fun drawGlassBar(c: Canvas, lens: LensGlass, r: RectF, cornerR: Float) {
             val night = GlassSettings.isNight(context)
-            val st = GlassSettings[Surface.LOCK_WIDGET, night]
+            val st = GlassSettings.shared(night)
             val builtIn = if (Looks.dark(night)) 0x4C161820 else 0x4EFFFFFF
             val body = if (!st.tinted) st.frosted(builtIn) else Looks.lockCardBody(st, night)
             val backdrop = session.view("phone_frame") ?: session.root
@@ -546,7 +546,7 @@ internal object LockEditor {
 
         private fun darkInkForBar(): Boolean {
             val night = GlassSettings.isNight(context)
-            val st = GlassSettings[Surface.LOCK_WIDGET, night]
+            val st = GlassSettings.shared(night)
             return !Looks.dark(night) && st.frost > 1.35f && !st.tinted
         }
 
@@ -554,7 +554,7 @@ internal object LockEditor {
             if (GlassRegistry.isCapturing(this)) return
             val all = boxes ?: return
             val night = GlassSettings.isNight(context)
-            val st = GlassSettings[Surface.LOCK_WIDGET, night]
+            val st = GlassSettings.shared(night)
             val darkInk = darkInkForBar()
             val primaryInk = if (darkInk) 0xFF14161C.toInt() else Color.WHITE
             val mutedInk = if (darkInk) 0x7714161C else 0x80FFFFFF.toInt()

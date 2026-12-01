@@ -10,6 +10,7 @@ import android.util.Log
 import dev.nebula.glass.GlassConfig
 import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.GlobalStyle
+import dev.nebula.glass.IconStyle
 import dev.nebula.glass.LockLayout
 import dev.nebula.glass.Shapes
 import dev.nebula.glass.Surface
@@ -37,7 +38,7 @@ class SettingsStore(private val ctx: Context) {
 
     fun setOn(surfaces: List<Surface>, on: Boolean) = commit(config.copy(on = config.on + surfaces.associateWith { on }))
 
-    fun resetGlobal(night: Boolean) = commit(config.withPreset(night, ThemePreset(GlobalStyle())))
+    fun resetGlobal(night: Boolean) = commit(config.withPreset(night, ThemePreset(GlobalStyle.ios(night))))
 
     /** Copy one theme preset's parameters into the other (e.g. start Dark from Light). */
     fun copyPreset(fromNight: Boolean, toNight: Boolean) =
@@ -93,6 +94,26 @@ class SettingsStore(private val ctx: Context) {
         persistAndBroadcast()
     }
 
+    /** From the launcher's dock editor ([LayoutProvider]): only the dock's place and size are taken. */
+    fun saveDockNow(edited: Shapes) {
+        config = config.copy(shapes = config.shapes.copy(
+            dockWidth = edited.dockWidth, dockPad = edited.dockPad,
+            dockOffsetX = edited.dockOffsetX, dockOffsetY = edited.dockOffsetY, dockCorner = edited.dockCorner,
+        ))
+        persistAndBroadcast()
+        for (l in listeners) main.post { l(config) }
+    }
+
+    val icons get() = config.icons
+
+    fun setIcons(style: IconStyle) = commit(config.copy(icons = style))
+
+    /** From the launcher's icon editor ([LayoutProvider]). The source is the app's to set, so it is kept. */
+    fun saveIconsNow(edited: IconStyle) {
+        config = config.copy(icons = edited.copy(source = config.icons.source))
+        persistAndBroadcast()
+    }
+
     /** Pick up what the editor saved meanwhile, unless a change of our own is still waiting to be written. */
     fun reload() {
         if (!main.hasCallbacks(push)) config = GlassConfig.parse(prefs.getString(GlassSettings.KEY, null))
@@ -114,7 +135,7 @@ class SettingsStore(private val ctx: Context) {
      */
     fun importJson(raw: String): Boolean = try {
         val obj = JSONObject(raw.trim())
-        if (!obj.has("global") && !obj.has("lockLayout") && !obj.has("shapes") && !obj.has("widgets")) {
+        if (!obj.has("global") && !obj.has("lockLayout") && !obj.has("shapes") && !obj.has("widgets") && !obj.has(IconStyle.KEY)) {
             false
         } else {
             main.removeCallbacks(push)
@@ -127,11 +148,19 @@ class SettingsStore(private val ctx: Context) {
         false
     }
 
+    /** Screens that mirror other screens' edits (the icon preview follows the glass look). Main thread. */
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<(GlassConfig) -> Unit>()
+
+    fun addListener(l: (GlassConfig) -> Unit) { listeners += l }
+
+    fun removeListener(l: (GlassConfig) -> Unit) { listeners -= l }
+
     /** Saving and broadcasting are coalesced so slider drags stay cheap. */
     private fun commit(c: GlassConfig) {
         config = c
         main.removeCallbacks(push)
         main.postDelayed(push, 120)
+        for (l in listeners) l(c)
     }
 
     @SuppressLint("WorldReadableFiles")
@@ -155,5 +184,13 @@ class SettingsStore(private val ctx: Context) {
         }
     }
 
-    companion object { private const val TAG = "NebulaGlass" }
+    companion object {
+        private const val TAG = "NebulaGlass"
+        @Volatile private var shared: SettingsStore? = null
+
+        /** The one store the app's screens share, so their edits never overwrite each other. */
+        fun of(ctx: Context): SettingsStore = shared ?: synchronized(this) {
+            shared ?: SettingsStore(ctx.applicationContext).also { shared = it }
+        }
+    }
 }

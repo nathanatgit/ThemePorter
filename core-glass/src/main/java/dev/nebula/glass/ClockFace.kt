@@ -62,18 +62,21 @@ class ClockFace private constructor(
             paint.getTextPath(s, 0, 1, x, baseline, part)
             // The font's own fill rule (user report 2026-11-24: the line font's 6, 8 and 9 filled in).
             part.fillType = fill
-            out.fillType = fill
+            // Thinning goes through Path.op, whose result is meant for even-odd with contours in no
+            // set direction: added to a path filled by another rule, a 9's hollow filled in (user
+            // report 2026-12-02). Union every glyph instead, so each keeps its own rule.
             if (offset != 0f) offsetOutline(part, offset)
             if (ch == ':' && centreColon) {
                 // Text fonts sit the colon on the x-height; a clock's is centred on the digits.
                 part.computeBounds(box, true)
                 if (!box.isEmpty) part.offset(0f, baseline / 2 - box.centerY())
             }
-            out.addPath(when {
+            val glyph = when {
                 axisBar <= 0f -> part
                 HeightAxis.available -> HeightAxis.stretch(part, baseline, height, axisBar, dots = ch == ':')
                 else -> part.apply { transform(Matrix().apply { setScale(1f, height / baseline) }) }
-            })
+            }
+            if (out.isEmpty) out.set(glyph) else if (!out.op(glyph, Path.Op.UNION)) out.addPath(glyph)
             x += advance
         }
         val drawn = if (lines > 0f) Path().also { stroked ->

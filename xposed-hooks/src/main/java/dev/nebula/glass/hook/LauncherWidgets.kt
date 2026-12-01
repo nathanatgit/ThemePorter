@@ -150,10 +150,11 @@ class LauncherWidgets : IXposedHookLoadPackage {
     /** (Re)apply or remove the glass for one widget host to match the current settings. */
     private fun style(host: AppWidgetHostView) {
         val state = hosts[host] ?: return
-        val st = GlassSettings[Surface.HOME_WIDGET, night(host)]
+        val tweak = tweakOf(host)
+        // The Home widgets look, with this widget's own corner when it has one (widget settings dialog).
+        val st = tweak.style(GlassSettings[Surface.HOME_WIDGET, night(host)])
         val content = contentOf(host)
         val backdrop = WallpaperBackdrop.sharedBlurred(host.context)
-        val tweak = tweakOf(host)
         val usable = st.enabled && tweak.glass && content != null && content.width > 0 && !backdrop.isLive && backdrop.bitmap != null
         val panels = if (usable) findPanels(content!!, state) else emptyList()
         // Picture-only widgets (one bitmap, e.g. KWGT) have no separable card: left stock (user decision),
@@ -199,7 +200,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
             val glass = GlassDrawable(host, Looks.base(Surface.HOME_WIDGET, host.context, night(host)), null,
                 prepare = { l ->
                     val n = night(host)
-                    val s = GlassSettings[Surface.HOME_WIDGET, n]
+                    val s = tweakOf(host).style(GlassSettings[Surface.HOME_WIDGET, n])
                     Looks.style(l, Surface.HOME_WIDGET, dp, own, n, preBlurred = s.blur == 100, st = s)
                 }) {
                 val s = GlassSettings[Surface.HOME_WIDGET, night(host)]
@@ -285,8 +286,13 @@ class LauncherWidgets : IXposedHookLoadPackage {
         val dp = v.resources.displayMetrics.density
         skinRect.set(d.bounds)
         if (skinRect.isEmpty) return false
+        val inner = tweakOf(host).innerCorner
+        val half = minOf(skinRect.width(), skinRect.height()) / 2f
         val r = when {
-            fill is GradientDrawable && fill.shape == GradientDrawable.OVAL -> GlassSkin.uniform(minOf(skinRect.width(), skinRect.height()) / 2f)
+            // The widget settings dialog's inner corner overrides every element's own shape.
+            inner >= Shapes.PILL -> GlassSkin.uniform(half)
+            inner >= 0 -> GlassSkin.uniform(minOf(inner * dp, half))
+            fill is GradientDrawable && fill.shape == GradientDrawable.OVAL -> GlassSkin.uniform(half)
             fill is GradientDrawable -> fill.cornerRadii?.takeIf { it.size == 8 } ?: GlassSkin.uniform(fill.cornerRadius)
             else -> GlassSkin.uniform(outlineRadius(v) ?: (10 * dp))
         }
@@ -319,7 +325,8 @@ class LauncherWidgets : IXposedHookLoadPackage {
     private fun normalised(host: AppWidgetHostView): Boolean {
         val sh = GlassSettings.config.shapes
         val tw = tweakOf(host)
-        return sh.widgetWidth >= 0 || sh.widgetHeight >= 0 || tw.width >= 0 || tw.height >= 0
+        return sh.widgetWidth >= 0 || sh.widgetTop != Shapes.EDGE_DEFAULT || sh.widgetBottom != Shapes.EDGE_DEFAULT || tw.width >= 0 ||
+            tw.top != Shapes.EDGE_DEFAULT || tw.bottom != Shapes.EDGE_DEFAULT
     }
 
     fun tweakOf(host: AppWidgetHostView): WidgetTweak = GlassSettings.config.widgets[host.appWidgetId] ?: WidgetTweak()
@@ -476,9 +483,12 @@ class LauncherWidgets : IXposedHookLoadPackage {
             }
         }
         val trimW = if (tw.width >= 0) tw.width else sh.widgetWidth
-        val trimH = if (tw.height >= 0) tw.height else sh.widgetHeight
+        val trimTop = if (tw.top != Shapes.EDGE_DEFAULT) tw.top else sh.widgetTop
+        val trimBottom = if (tw.bottom != Shapes.EDGE_DEFAULT) tw.bottom else sh.widgetBottom
+        val setTop = trimTop != Shapes.EDGE_DEFAULT
+        val setBottom = trimBottom != Shapes.EDGE_DEFAULT
         val normW = enabled && trimW >= 0
-        val normH = enabled && trimH >= 0
+        val normH = enabled && (setTop || setBottom)
         val active = enabled && (normW || normH || tw.scale != 100 || tw.marginX != 0 || tw.marginY != 0 ||
             tw.title != WidgetTweak.TITLE_AUTO)
         if (!active) {
@@ -510,8 +520,12 @@ class LauncherWidgets : IXposedHookLoadPackage {
             c.left = (w - cw) / 2; c.right = c.left + cw
         }
         if (normH) {
-            val ch = (areaBottom - trimH * dp).roundToInt().coerceIn(1, maxOf(1, areaBottom))
-            c.top = (areaBottom - ch) / 2; c.bottom = c.top + ch
+            // Each edge on its own: that many dp inside the span's top edge / the title band (negative reaches past
+            // it, outside the host's bounds); unset keeps Nubia's edge.
+            val reach = (-Shapes.MIN_EDGE * dp).roundToInt()
+            if (setTop) c.top = (trimTop * dp).roundToInt().coerceIn(-reach, maxOf(-reach, areaBottom - 1))
+            if (setBottom) c.bottom = (areaBottom - trimBottom * dp).roundToInt()
+            c.bottom = c.bottom.coerceIn(c.top + 1, maxOf(c.top + 1, areaBottom + reach))
         }
         if (title != null && (normH || !nubiaTitled)) {
             title.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(band, View.MeasureSpec.EXACTLY))
@@ -575,7 +589,13 @@ class LauncherWidgets : IXposedHookLoadPackage {
     fun refresh(host: AppWidgetHostView) {
         applyTitle(host)
         host.requestLayout()
-        host.post { guard { style(host) } }
+        host.post { guard { style(host); invalidateTree(host) } }
+    }
+
+    /** Inner glass pills are drawn by the widget's own views: redraw them so an inner-corner change shows. */
+    private fun invalidateTree(v: View) {
+        v.invalidate()
+        if (v is ViewGroup) for (i in 0 until v.childCount) invalidateTree(v.getChildAt(i))
     }
 
     /** The widget a long-press menu was opened for, if it is one. */

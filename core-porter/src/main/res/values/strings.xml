@@ -243,6 +243,8 @@
     <string name="archive_icon_pack">an icon pack APK</string>
     <string name="archive_miui_theme">a MIUI theme</string>
     <string name="mtz_no_content">%1$s has no MIUI icons or wallpapers. Is it a MIUI/HyperOS .mtz theme?</string>
+    <string name="archive_nubia_theme">a Nubia theme</string>
+    <string name="zmtp_no_icons">%1$s has no launcher icons. Is it a Nubia .zmtp theme?</string>
     <string name="apk_too_many_files">The APK contains too many files.</string>
     <string name="no_appfilter">No appfilter.xml found. Is this an icon pack APK?</string>
     <string name="cannot_decode_appfilter">Cannot decode the binary appfilter.xml.</string>

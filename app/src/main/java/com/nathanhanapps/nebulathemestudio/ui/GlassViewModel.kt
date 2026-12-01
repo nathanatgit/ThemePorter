@@ -67,7 +67,7 @@ data class GlassUiState(
 
 class GlassViewModel(application: Application) : AndroidViewModel(application) {
     private val app get() = getApplication<Application>()
-    private val store = SettingsStore(application)
+    private val store = SettingsStore.of(application)
     private val systemNight =
         (application.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     private val systemAccent = Palette.rgb(application.getColor(android.R.color.system_accent1_500))
@@ -201,6 +201,12 @@ class GlassViewModel(application: Application) : AndroidViewModel(application) {
     fun setShapes(transform: Shapes.() -> Shapes) {
         store.setShapes(store.shapes.transform())
         syncFromStore()
+    }
+
+    /** Opens the launcher's dock editor over the home screen (drag the panel and its handles). */
+    fun editDockOnHomeScreen() {
+        app.sendBroadcast(Intent(GlassSettings.ACTION_EDIT_DOCK).setPackage("com.zte.mifavor.launcher").addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+        app.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     fun setLock(transform: LockLayout.() -> LockLayout) {

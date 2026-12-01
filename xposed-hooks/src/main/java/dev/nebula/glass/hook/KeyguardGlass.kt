@@ -36,6 +36,7 @@ class KeyguardGlass : IXposedHookLoadPackage {
     private val widgets: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
     private val shortcuts: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
     private var switchRegistered = false
+    private var backdropWatched = false
     private val glasses = WeakHashMap<View, GlassDrawable>()
     private val bareWidgetBg = ColorDrawable(Color.TRANSPARENT)
 
@@ -164,6 +165,12 @@ class KeyguardGlass : IXposedHookLoadPackage {
     private fun source(v: View, s: Surface): View? {
         if (!GlassSettings[s, v.context].enabled) return null
         val b = WallpaperBackdrop.sharedLock(v.context)
+        if (!backdropWatched) {
+            // The backdrop decodes off-thread (and checks Nubia's crop against the wallpaper): redraw the
+            // shortcuts when it lands, or they stay bare until something else invalidates them.
+            backdropWatched = true
+            b.addListener { for (g in glasses.values.toList()) g.invalidateSelf() }
+        }
         if (b.isLive || b.bitmap == null) return null
         val root = v.rootView
         if (root.width > 0) b.layoutTo(root.width, root.height)

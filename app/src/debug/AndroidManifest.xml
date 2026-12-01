@@ -4,10 +4,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application>
-        <!-- Debug builds only: runs the theme pipeline over adb. -->
-        <activity
-            android:name="com.nathanhanapps.nebulaThemePorter.debug.DebugBuildActivity"
-            android:exported="true" />
         <!-- Debug builds only: Liquid Glass launcher-shaped test bench. -->
         <activity
             android:name="dev.nebula.glass.lab.GlassLab"

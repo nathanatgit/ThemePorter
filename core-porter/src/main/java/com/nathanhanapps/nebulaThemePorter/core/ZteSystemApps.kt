@@ -340,21 +340,3 @@ object ZteSystemApps {
         aliases: List<String>,
     ) = ZteSystemApp(id, labelEn, labelZh, stems, aliases)
 }
-
-/** Package-to-activity stems from stock themes, used when a source names a package but not its activity. */
-class StockComponentIndex(stems: Collection<String>) {
-    private val byPackage: Map<String, List<String>> = stems
-        .filter { '-' in it && AppComponent.isSafeStem(it) }
-        .distinct()
-        .groupBy { it.substringBefore('-') }
-
-    fun stemsFor(packageStem: String): List<String> = byPackage[packageStem].orEmpty()
-
-    val size: Int get() = byPackage.values.sumOf { it.size }
-
-    companion object {
-        fun parse(text: String): StockComponentIndex = StockComponentIndex(
-            text.lineSequence().map(String::trim).filter { it.isNotEmpty() && !it.startsWith("#") }.toList(),
-        )
-    }
-}

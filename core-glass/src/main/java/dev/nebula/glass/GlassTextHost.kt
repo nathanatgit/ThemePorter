@@ -83,7 +83,16 @@ class GlassTextHost {
         if (area.left > 0 && area.top > 0 && area.right < tv.width && area.bottom < tv.height) area.set(0, 0, tv.width, tv.height)
         val save = canvas.save()
         canvas.translate(tv.scrollX.toFloat(), tv.scrollY.toFloat())
-        val ok = try { gt.draw(canvas, tv, backdrop, x, baseline, area) } finally { canvas.restoreToCount(save) }
+        val ok = try {
+            gt.draw(canvas, tv, backdrop, x, baseline, area).also { drawn ->
+                // The look's dark outline ring around the glyphs, like the lock clock (drawShape).
+                if (drawn && style.outline > 0.01f) {
+                    val t = layout.text
+                    GlassOutline.draw(canvas, p.let { pp -> android.graphics.Path().also { pp.getTextPath(t.toString(), 0, t.length, x, baseline, it) } },
+                        style.outline, style.outlineWidthDp * tv.resources.displayMetrics.density)
+                }
+            }
+        } finally { canvas.restoreToCount(save) }
         if (dbg.put(tv, ok) != ok) Log.d(TAG, "glass text ${idName(tv)} ok=$ok ready=${gt.isReady} ${tv.width}x${tv.height} size=$size")
         return ok
     }
@@ -125,13 +134,27 @@ class GlassTextHost {
             (x + b.right).toInt() + AREA_PAD, (top + b.bottom).toInt() + AREA_PAD)
         val save = canvas.save()
         canvas.translate(tv.scrollX.toFloat(), tv.scrollY.toFloat())
-        return try { gt.draw(canvas, tv, backdrop, x, top, area) } finally { canvas.restoreToCount(save) }
+        return try {
+            gt.draw(canvas, tv, backdrop, x, top, area).also { ok ->
+                // The look's dark outline ring, as on every other glass shape.
+                if (ok && style.outline > 0.01f) {
+                    canvas.translate(x, top)
+                    GlassOutline.draw(canvas, shape.path, style.outline, style.outlineWidthDp * tv.resources.displayMetrics.density)
+                }
+            }
+        } finally { canvas.restoreToCount(save) }
     }
 
-    private fun plain(tv: TextView, neutral: Boolean): android.text.TextPaint {
-        if (!neutral) return tv.paint
-        return android.text.TextPaint(tv.paint).apply { clearShadowLayer(); shader = null }
-    }
+    /**
+     * The paint the glass shape is built from. Never with the TextView's shadow layer: Nubia's clock widget text
+     * carries a drop shadow, which was baked into the glyph mask as a dark offset rim (the 浮雕 look the lock clock
+     * no longer has).
+     */
+    private fun plain(tv: TextView, neutral: Boolean): android.text.TextPaint =
+        android.text.TextPaint(tv.paint).apply {
+            clearShadowLayer()
+            if (neutral) shader = null
+        }
 
     private fun lumaBehind(v: View, b: WallpaperBackdrop): Float {
         val bmp = b.bitmap ?: return 0.5f

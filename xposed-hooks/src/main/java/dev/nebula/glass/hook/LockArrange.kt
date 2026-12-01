@@ -38,6 +38,27 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
+ * The deck transform each stacked lock-screen card must keep. Nubia writes a card's Z, scale and alpha from
+ * more places than `ViewState.applyToView` (its stack animator sets them straight on the view), and one such
+ * frame drew the card behind on top of the front card on every notification refresh (user report 2026-12-02).
+ * While a card is decked, its setters are pinned here: stock writes get the deck value, ours ([ours]) pass.
+ * Front cards pin Z only, so a swipe-to-dismiss still fades and scales them.
+ */
+internal object DeckLock {
+    class Pin(val scaleX: Float, val scaleY: Float, val alpha: Float, val z: Float, val peek: Boolean)
+
+    val pins = WeakHashMap<View, Pin>()
+    /** True while our own code writes deck values. Main thread only. */
+    var ours = false
+
+    inline fun <T> writing(block: () -> T): T {
+        val was = ours
+        ours = true
+        try { return block() } finally { ours = was }
+    }
+}
+
+/**
  * The iOS arrangement of Nubia's lock screen:
  *  - Resized clock, fitted date & custom text boxes, five-column widget grid, bottom shortcuts.
  *  - Non-destructive lock-screen wallpaper colour filter (Natural, Black & White, Duotone, Wash).
@@ -157,6 +178,30 @@ class LockArrange : IXposedHookLoadPackage {
                 XposedHelpers.findClassIfExists("com.android.systemui.statusbar.notification.stack.$name", app.classLoader)
                     ?.let { XposedBridge.hookAllMethods(it, "applyToView", reapply) }
             }
+            // Writers that bypass applyToView (the stack animator sets the properties directly): pin at the setter.
+            val pinned = object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    if (DeckLock.ours || DeckLock.pins.isEmpty()) return
+                    val pin = DeckLock.pins[p.thisObject] ?: return
+                    try {
+                        val want = when (p.method.name) {
+                            "setTranslationZ" -> pin.z
+                            "setScaleX" -> if (pin.peek) pin.scaleX else return
+                            "setScaleY" -> if (pin.peek) pin.scaleY else return
+                            "setAlpha" -> if (pin.peek) pin.alpha else return
+                            else -> return
+                        }
+                        val got = p.args[0] as Float
+                        if (got == want) return
+                        p.args[0] = want
+                        if (deckTraceOn()) Log.i(TAG, "decktrace pin ${p.method.name} ${p.thisObject.javaClass.simpleName}@" +
+                            "${System.identityHashCode(p.thisObject)} stock=$got -> deck=$want")
+                    } catch (t: Throwable) { Log.e(TAG, "deck pin", t) }
+                }
+            }
+            for (name in listOf("setTranslationZ", "setScaleX", "setScaleY", "setAlpha")) {
+                XposedHelpers.findAndHookMethod(View::class.java, name, Float::class.javaPrimitiveType, pinned)
+            }
             Log.i(TAG, "lock layout hooks installed")
         } catch (t: Throwable) {
             Log.e(TAG, "lock layout hooks failed", t)
@@ -256,15 +301,28 @@ class LockArrange : IXposedHookLoadPackage {
                 Log.i(TAG, "decktrace reapply ${v.javaClass.simpleName}@${System.identityHashCode(v)} " +
                     "stock(s=${v.scaleX} a=${v.alpha} z=${v.translationZ}) -> deck(s=${t.scaleX} a=${t.alpha} z=${t.z})")
             }
-            v.scaleX = t.scaleX
-            v.scaleY = t.scaleY
-            v.alpha = t.alpha
-            v.translationZ = t.z
+            DeckLock.writing {
+                v.scaleX = t.scaleX
+                v.scaleY = t.scaleY
+                v.alpha = t.alpha
+                v.translationZ = t.z
+            }
         }
 
         override fun onPreDraw(): Boolean {
-            try { arrange() } catch (t: Throwable) { Log.e(TAG, "lock layout", t) }
+            try { DeckLock.writing { arrange() } } catch (t: Throwable) { Log.e(TAG, "lock layout", t) }
             return true
+        }
+
+        /** Records [row]'s deck transform as its target and pins it against stock writes. */
+        private fun pin(row: View, peek: Boolean) {
+            deckTargets[row] = StackedCardState(row.scaleX, row.scaleY, row.alpha, row.translationZ)
+            DeckLock.pins[row] = DeckLock.Pin(row.scaleX, row.scaleY, row.alpha, row.translationZ, peek)
+        }
+
+        private fun unpin(row: View) {
+            deckTargets.remove(row)
+            DeckLock.pins.remove(row)
         }
 
         private fun view(name: String): View? {
@@ -611,7 +669,7 @@ class LockArrange : IXposedHookLoadPackage {
                     row.scaleY = saved.scaleY
                     row.alpha = saved.alpha
                     row.translationZ = 6f * dp * (1f - expand)
-                    deckTargets[row] = StackedCardState(row.scaleX, row.scaleY, row.alpha, row.translationZ)
+                    pin(row, peek = false)
                     val b = stackShifts.top(row) + row.translationY + heightOf(row)
                     maxBottom = maxOf(maxBottom, b)
                 } else {
@@ -646,7 +704,7 @@ class LockArrange : IXposedHookLoadPackage {
                     row.scaleY = s
                     row.alpha = a.coerceIn(0f, 1f)
                     row.translationZ = (-deckDepth * 2.5f * dp) * (1f - expand)
-                    deckTargets[row] = StackedCardState(row.scaleX, row.scaleY, row.alpha, row.translationZ)
+                    pin(row, peek = true)
 
                     val curBottom = naturalBottom + dy
                     if (a > 0.05f) maxBottom = maxOf(maxBottom, curBottom)
@@ -655,8 +713,10 @@ class LockArrange : IXposedHookLoadPackage {
             // Restore any rows that left the visible list.
             for ((v, st) in stackedCards.entries.toList()) {
                 if (v !in activeSet) {
+                    if (deckTrace()) Log.i(TAG, "decktrace restore ${v.javaClass.simpleName}@${System.identityHashCode(v)} " +
+                        "vis=${v.visibility} h=${v.height} a=${v.alpha} attached=${v.isAttachedToWindow} parent=${v.parent?.javaClass?.simpleName}")
                     stackedCards.remove(v)
-                    deckTargets.remove(v)
+                    unpin(v)
                     stackShifts.move(v, 0, 0)
                     v.scaleX = st.scaleX
                     v.scaleY = st.scaleY
@@ -668,6 +728,7 @@ class LockArrange : IXposedHookLoadPackage {
         }
 
         private fun restoreStackedCards() {
+            if (stackedCards.isNotEmpty() && deckTrace()) Log.i(TAG, "decktrace restoreAll ${stackedCards.size} rows")
             stackShifts.restoreAll()
             for ((v, st) in stackedCards.entries.toList()) {
                 v.scaleX = st.scaleX
@@ -676,6 +737,7 @@ class LockArrange : IXposedHookLoadPackage {
                 v.translationZ = st.z
             }
             stackedCards.clear()
+            for (v in deckTargets.keys.toList()) DeckLock.pins.remove(v)
             deckTargets.clear()
         }
 
@@ -783,6 +845,19 @@ class LockArrange : IXposedHookLoadPackage {
         private const val TAG = "NebulaGlass"
         private const val SYSTEMUI = "com.android.systemui"
         private var installed = false
+
+        private var pinTraceAt = 0L
+        private var pinTraceOn = false
+
+        /** `debug.nebula.decktrace` for the setter pins (re-read every 2 s). */
+        private fun deckTraceOn(): Boolean {
+            val now = SystemClock.uptimeMillis()
+            if (now - pinTraceAt > 2000) {
+                pinTraceAt = now
+                pinTraceOn = try { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "getBoolean", "debug.nebula.decktrace", false) == true } catch (_: Throwable) { false }
+            }
+            return pinTraceOn
+        }
 
         private const val RETRY_MS = 1000L
         private const val LOCKED_EVERY_MS = 400L

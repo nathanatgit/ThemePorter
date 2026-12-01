@@ -52,31 +52,6 @@ class StudioPaletteSyncTest {
     }
 
     @Test
-    fun `glass icon spec round trips json and light vectors match compass angles`() {
-        val spec = GlassIconSpec(
-            frost = 135,
-            glow = 180,
-            glowAngle = 300,
-            bodyAlpha = 55,
-            tinted = true,
-            tintColor = 0xFF3366FF.toInt(),
-            edgeColor = 0xFF99CCFF.toInt(),
-            glowColor = 0xFFFF66CC.toInt(),
-            wallpaperBacked = false,
-            backingColor = 0xFF121824.toInt(),
-        )
-        val restored = GlassIconSpec.fromJson(spec.toJson())
-        assertEquals(spec, restored)
-
-        val (x0, y0) = GlassIconPlate.lightVector(0)
-        assertTrue(abs(x0) < 1e-4f && abs(y0 - 1f) < 1e-4f)
-        val (x90, y90) = GlassIconPlate.lightVector(90)
-        assertTrue(abs(x90 + 1f) < 1e-4f && abs(y90) < 1e-4f)
-        val (x180, y180) = GlassIconPlate.lightVector(180)
-        assertTrue(abs(x180) < 1e-4f && abs(y180 + 1f) < 1e-4f)
-    }
-
-    @Test
     fun `app icons surface and shapes serialize cleanly`() {
         val defaults = GlassConfig.defaults()
         assertEquals(false, defaults.isOn(Surface.APP_ICONS))
