@@ -64,17 +64,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # --target only applies when the tag doesn't exist yet, i.e. a manual run.
+          apk="NebulaThemeStudio-$TAG.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
           notes="docs/release-notes/$TAG.md"
           if [ -f "$notes" ]; then
             gh release create "$TAG" \
-              app/build/outputs/apk/release/app-release.apk \
+              "$apk" \
               --target "${{ github.sha }}" \
-              --title "$TAG" \
+              --title "Nebula Theme Studio $TAG" \
+              --latest \
               --notes-file "$notes"
           else
             gh release create "$TAG" \
-              app/build/outputs/apk/release/app-release.apk \
+              "$apk" \
               --target "${{ github.sha }}" \
-              --title "$TAG" \
+              --title "Nebula Theme Studio $TAG" \
+              --latest \
               --generate-notes
           fi

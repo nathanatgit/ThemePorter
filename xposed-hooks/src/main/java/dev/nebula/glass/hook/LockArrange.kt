@@ -45,7 +45,8 @@ import kotlin.math.roundToInt
  * Front cards pin Z only, so a swipe-to-dismiss still fades and scales them.
  */
 internal object DeckLock {
-    class Pin(val scaleX: Float, val scaleY: Float, val alpha: Float, val z: Float, val peek: Boolean)
+    /** [clipTop]: a peeking card draws only from this local y down (its strip below the front card), 0 = no clip. */
+    class Pin(val scaleX: Float, val scaleY: Float, val alpha: Float, val z: Float, val peek: Boolean, val clipTop: Int = 0)
 
     val pins = WeakHashMap<View, Pin>()
     /** True while our own code writes deck values. Main thread only. */
@@ -202,6 +203,22 @@ class LockArrange : IXposedHookLoadPackage {
             for (name in listOf("setTranslationZ", "setScaleX", "setScaleY", "setAlpha")) {
                 XposedHelpers.findAndHookMethod(View::class.java, name, Float::class.javaPrimitiveType, pinned)
             }
+            // A peeking card sits behind the front card's see-through glass; its text showed through (user report
+            // 2026-12-04). It is clipped to its peeking strip; Nubia's own clip (ExpandableView.updateClipping) is
+            // intersected with that strip instead of replacing it.
+            XposedHelpers.findAndHookMethod(View::class.java, "setClipBounds", Rect::class.java, object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    if (DeckLock.ours || DeckLock.pins.isEmpty()) return
+                    val pin = DeckLock.pins[p.thisObject] ?: return
+                    if (!pin.peek || pin.clipTop <= 0) return
+                    try {
+                        val v = p.thisObject as View
+                        val r = (p.args[0] as? Rect)?.let { Rect(it) } ?: Rect(0, 0, v.width, v.height)
+                        if (r.top < pin.clipTop) r.top = minOf(pin.clipTop, r.bottom)
+                        p.args[0] = r
+                    } catch (t: Throwable) { Log.e(TAG, "deck clip", t) }
+                }
+            })
             Log.i(TAG, "lock layout hooks installed")
         } catch (t: Throwable) {
             Log.e(TAG, "lock layout hooks failed", t)
@@ -296,6 +313,11 @@ class LockArrange : IXposedHookLoadPackage {
         fun reapplyDeck(v: View) {
             if (!isActive) return
             val t = deckTargets[v] ?: return
+            if (DeckLock.pins[v]?.peek != true) {
+                // Front card: only its Z is ours; scale / alpha stay Nubia's (it animates them on entry).
+                if (v.translationZ != t.z) DeckLock.writing { v.translationZ = t.z }
+                return
+            }
             if (v.scaleX == t.scaleX && v.scaleY == t.scaleY && v.alpha == t.alpha && v.translationZ == t.z) return
             if (deckTrace()) {
                 Log.i(TAG, "decktrace reapply ${v.javaClass.simpleName}@${System.identityHashCode(v)} " +
@@ -315,14 +337,25 @@ class LockArrange : IXposedHookLoadPackage {
         }
 
         /** Records [row]'s deck transform as its target and pins it against stock writes. */
-        private fun pin(row: View, peek: Boolean) {
+        private fun pin(row: View, peek: Boolean, clipTop: Int = 0) {
             deckTargets[row] = StackedCardState(row.scaleX, row.scaleY, row.alpha, row.translationZ)
-            DeckLock.pins[row] = DeckLock.Pin(row.scaleX, row.scaleY, row.alpha, row.translationZ, peek)
+            DeckLock.pins[row] = DeckLock.Pin(row.scaleX, row.scaleY, row.alpha, row.translationZ, peek, clipTop)
         }
 
         private fun unpin(row: View) {
             deckTargets.remove(row)
             DeckLock.pins.remove(row)
+        }
+
+        /** Clips a peeking card to its strip from local y [top] down; 0 removes the clip. */
+        private fun clipPeek(row: View, top: Int) {
+            val cur = row.clipBounds
+            if (top <= 0) {
+                if (cur != null && DeckLock.pins[row]?.clipTop?.let { it > 0 } == true) row.clipBounds = null
+                return
+            }
+            if (cur != null && cur.top == top && cur.right == row.width && cur.bottom == row.height) return
+            row.clipBounds = Rect(0, top, row.width, row.height)
         }
 
         private fun view(name: String): View? {
@@ -586,11 +619,12 @@ class LockArrange : IXposedHookLoadPackage {
                 val chosen = layout.clockHeightPx(h)
                 val minClockPx = minOf(chosen, h * LockLayout.MIN_CLOCK)
                 val roomHeight = if (layout.bottomNotifications) {
-                    // In compact bottom-stack mode (expand = 0), keep the full tall clock unless even 1 card won't fit;
-                    // as the user slides the notification stack up (expand -> 1), smoothly shrink the clock to minClockPx!
-                    val compactMax = (limit - (if (stackedHeight > 0f) minOf(stackedHeight, limit - top - minClockPx) + gap else 0f) - under - gap / 2 - top)
+                    // The clock only gives up height the cards actually need: stackedHeight grows as the stack
+                    // unfolds (expand -> 1), so while the unfolded cards still end below the clock it keeps its
+                    // full height, and it shrinks (down to minClockPx) only once they reach it (user rule 2026-12-04;
+                    // it used to shrink with expand whatever the cards needed).
+                    (limit - (if (stackedHeight > 0f) minOf(stackedHeight, limit - top - minClockPx) + gap else 0f) - under - gap / 2 - top)
                         .coerceIn(minClockPx, chosen)
-                    compactMax + (minClockPx - compactMax) * expand
                 } else {
                     val room = limit - (if (stackedHeight > 0f) stackedHeight + gap else 0f) - under - gap / 2 - top
                     room.coerceIn(minClockPx, chosen)
@@ -629,11 +663,9 @@ class LockArrange : IXposedHookLoadPackage {
                     val natural = shifts.topIn(stack, root) + cards[0]
                     val highest = underTop + under + gap / 2
                     val top = when {
-                        layout.bottomNotifications -> {
-                            val compactTop = maxOf(highest, limit - stackedHeight)
-                            // Sliding the stack up brings its top smoothly up to right under the shrunk clock!
-                            compactTop + (highest - compactTop) * expand
-                        }
+                        // The (unfolding) stack grows up from the bottom limit and meets the clock only when its
+                        // cards need the room; the clock then shrinks to fit (see roomHeight).
+                        layout.bottomNotifications -> maxOf(highest, limit - stackedHeight)
                         low || custom -> highest
                         !hasNote -> minOf(natural, highest)
                         else -> natural
@@ -660,9 +692,9 @@ class LockArrange : IXposedHookLoadPackage {
             if (rows.size >= 2) {
                 val twoBottom = stackShifts.top(rows[1]) + rows[1].translationY + heightOf(rows[1]) - firstTop
                 val reservePeek = if (rows.size > 2) 24f * dp else 0f
+                // Two cards stack too (front card + one peeking), like iOS; user request 2026-12-04. Until then
+                // two cards that fit were laid out flat, which read as "not stacked" with a music card + one row.
                 if (twoBottom + reservePeek <= compactRoom && rows.size != 2) {
-                    shownCount = 2
-                } else if (rows.size == 2 && twoBottom <= compactRoom * 0.85f) {
                     shownCount = 2
                 }
             }
@@ -674,14 +706,21 @@ class LockArrange : IXposedHookLoadPackage {
             val activeSet = HashSet<View>(rows.size)
             for ((idx, row) in rows.withIndex()) {
                 activeSet.add(row)
-                val saved = stackedCards.getOrPut(row) {
+                stackedCards.getOrPut(row) {
                     StackedCardState(row.scaleX, row.scaleY, row.alpha, row.translationZ)
                 }
                 if (idx < shownCount) {
                     stackShifts.move(row, 0, 0)
-                    row.scaleX = saved.scaleX
-                    row.scaleY = saved.scaleY
-                    row.alpha = saved.alpha
+                    // Front cards keep Nubia's own scale / alpha. Restoring a snapshot here froze them invisible:
+                    // the snapshot was taken during Nubia's lock-screen entry animation (s=0.93, a=0.01) and
+                    // re-applied every pass (user report 2026-12-04: music card missing). A card that was peeking
+                    // goes back to the resting transform once.
+                    if (DeckLock.pins[row]?.peek == true) {
+                        row.scaleX = 1f
+                        row.scaleY = 1f
+                        row.alpha = 1f
+                        clipPeek(row, 0)
+                    }
                     row.translationZ = 6f * dp * (1f - expand)
                     pin(row, peek = false)
                     val b = stackShifts.top(row) + row.translationY + heightOf(row)
@@ -718,7 +757,12 @@ class LockArrange : IXposedHookLoadPackage {
                     row.scaleY = s
                     row.alpha = a.coerceIn(0f, 1f)
                     row.translationZ = (-deckDepth * 2.5f * dp) * (1f - expand)
-                    pin(row, peek = true)
+                    // Only the strip below the front card is drawn (plus a margin under its rounded corners);
+                    // opens to the whole card as the stack unfolds.
+                    val strip = (peekPx + 14f * dp) / s
+                    val clipTop = ((h - strip) * (1f - expand)).toInt().coerceAtLeast(0)
+                    clipPeek(row, clipTop)
+                    pin(row, peek = true, clipTop = clipTop)
 
                     val curBottom = naturalBottom + dy
                     if (a > 0.05f) maxBottom = maxOf(maxBottom, curBottom)
@@ -730,12 +774,10 @@ class LockArrange : IXposedHookLoadPackage {
                     if (deckTrace()) Log.i(TAG, "decktrace restore ${v.javaClass.simpleName}@${System.identityHashCode(v)} " +
                         "vis=${v.visibility} h=${v.height} a=${v.alpha} attached=${v.isAttachedToWindow} parent=${v.parent?.javaClass?.simpleName}")
                     stackedCards.remove(v)
+                    val wasPeek = DeckLock.pins[v]?.peek == true
                     unpin(v)
                     stackShifts.move(v, 0, 0)
-                    v.scaleX = st.scaleX
-                    v.scaleY = st.scaleY
-                    v.alpha = st.alpha
-                    v.translationZ = st.z
+                    restoreCard(v, st, wasPeek)
                 }
             }
             return (maxBottom - firstTop).coerceAtLeast(0f)
@@ -744,15 +786,25 @@ class LockArrange : IXposedHookLoadPackage {
         private fun restoreStackedCards() {
             if (stackedCards.isNotEmpty() && deckTrace()) Log.i(TAG, "decktrace restoreAll ${stackedCards.size} rows")
             stackShifts.restoreAll()
-            for ((v, st) in stackedCards.entries.toList()) {
-                v.scaleX = st.scaleX
-                v.scaleY = st.scaleY
-                v.alpha = st.alpha
-                v.translationZ = st.z
-            }
+            for ((v, st) in stackedCards.entries.toList()) restoreCard(v, st, DeckLock.pins[v]?.peek == true)
             stackedCards.clear()
             for (v in deckTargets.keys.toList()) DeckLock.pins.remove(v)
             deckTargets.clear()
+        }
+
+        /**
+         * Gives a card that leaves the deck back to Nubia. Its Z returns to the saved value; scale / alpha are
+         * reset to the resting 1 only if we changed them (peeking), never to the saved snapshot, which can be a
+         * mid-animation frame (a = 0.01) and would leave the card invisible.
+         */
+        private fun restoreCard(v: View, st: StackedCardState, wasPeek: Boolean) = DeckLock.writing {
+            if (wasPeek) {
+                v.scaleX = 1f
+                v.scaleY = 1f
+                v.alpha = 1f
+                if (v.clipBounds != null) v.clipBounds = null
+            }
+            v.translationZ = st.z
         }
 
         private fun visibleRows(stack: ViewGroup): List<View> {

@@ -5,7 +5,8 @@ Unified handoff for **Nebula Theme Studio** (Chinese display name: **星云Studi
 ## Current Handoff State
 
 - **Direction changed (2026-12-01, Phase R in `docs/MERGE_PLAN.md` Section 0):** the studio is now an **Xposed-powered NebulaAIOS UI reshaper**. The `.zmtp` builder/exporter, gradient wallpapers, `ProjectStore`, rootless mode and **Baked Glass** are removed; `:core-porter` only parses icon sources.
-- **Git Branch:** `agent/nebula-theme-studio-plan`. Phase R work is uncommitted in the working tree until the user reviews it.
+- **Git Branch:** `nebula-theme-studio` (latest release: `v1.1.1`, `versionCode 3`; see `R13`–`R17` in `docs/MERGE_PLAN.md`).
+- **v1.1.1 lock-screen deck fixes (`R17`, 2026-12-04, `LockArrange.kt`):** peeking cards clipped to their visible strip below the front card (`DeckLock.Pin.clipTop` + `View.setClipBounds` hook intersecting Nubia's clipping) so text no longer shows through front glass; front cards pin `translationZ` only and never restore mid-entry-animation scale/alpha snapshots (fixes invisible media/leading cards); 2-card sets stack as front + 1 peeking card; unfolding bottom stack shrinks the clock only once unfolded cards reach it.
 - **Done in code (R0–R7):**
   - iOS-style home-screen icons, live in the launcher: **Default · Dark · Clear · Tinted** with **Auto / Light / Dark** tone and tint colour (`IconStyle` in `GlassConfig.icons`).
   - Shared renderer `IconComposer` + pure `GlyphMath` (plate keying, Dark brand-colour glyphs, mono glyphs) in `:core-glass`; used by the app preview and the hook.
