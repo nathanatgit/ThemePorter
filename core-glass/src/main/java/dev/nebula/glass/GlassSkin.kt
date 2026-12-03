@@ -65,8 +65,8 @@ class GlassSkin {
 
         // Nested inward glow strokes so square/card edges bloom visibly in glowColor
         val lit = Math.toDegrees(atan2(-lightY.toDouble(), -lightX.toDouble())).toFloat()
-        val gPeak = ((if (customGlow) 0x4C else 0x1E) * specular).toInt().coerceIn(0, 220)
-        val gLow = ((if (customGlow) 0x1A else 0x06) * specular).toInt().coerceIn(0, 160)
+        val gPeak = ((if (customGlow) 0x4C else 0x1E) * BLOOM_GAIN * specular).toInt().coerceIn(0, 230)
+        val gLow = ((if (customGlow) 0x1A else 0x06) * BLOOM_GAIN * specular).toInt().coerceIn(0, 180)
         val gHi = Color.argb(gPeak, gr, gg, gb)
         val gLo = Color.argb(gLow, gr, gg, gb)
         val glowSweep = SweepGradient(cx, cy,
@@ -75,11 +75,7 @@ class GlassSkin {
         glowSweep.setLocalMatrix(m)
         c.save()
         c.clipPath(path)
-        rim.shader = glowSweep
-        for (width in GLOW_WIDTHS_DP) {
-            rim.strokeWidth = (width * density).coerceAtLeast(2f)
-            c.drawPath(path, rim)
-        }
+        bloom(c, glowSweep, density, minOf(rect.width(), rect.height()))
         c.restore()
 
         // 2. Crisp specular hairline rim in edgeColor
@@ -153,11 +149,9 @@ class GlassSkin {
         }
         c.save()
         c.clipPath(path)
-        rim.shader = if (customGlow) gradient(0x46, 0x16, 0x38, gr, gg, gb) else gradient(0x1E, 0x06, 0x18, gr, gg, gb)
-        for (width in GLOW_WIDTHS_DP) {
-            rim.strokeWidth = (width * density).coerceAtLeast(2f)
-            c.drawPath(path, rim)
-        }
+        // (Bloom gain: the single soft stroke replaces four stacked ones.)
+        bloom(c, if (customGlow) gradient(0x46 * BLOOM_GAIN, 0x16 * BLOOM_GAIN, 0x38 * BLOOM_GAIN, gr, gg, gb)
+            else gradient(0x1E * BLOOM_GAIN, 0x06 * BLOOM_GAIN, 0x18 * BLOOM_GAIN, gr, gg, gb), density, minOf(rect.width(), rect.height()))
         c.restore()
 
         // 2. Crisp hairline rim in edgeColor (minimum 1.5 px so previews and high-DPI tiles show vivid colour!).
@@ -168,6 +162,28 @@ class GlassSkin {
         rim.shader = if (customEdge) gradient(0xE8, 0x58, 0xC8, er, eg, eb) else gradient(0x92, 0x2E, 0x74, er, eg, eb)
         rim.strokeWidth = sw
         c.drawPath(path, rim)
+    }
+
+    private val bloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var bloomBlur: android.graphics.BlurMaskFilter? = null
+    private var bloomBlurPx = 0f
+
+    /**
+     * The inward rim glow along [path] (clipped to it by the caller): one stroke blurred into a smooth falloff. The
+     * old four stacked strokes showed as separate concentric bands (user report on the widget board tiles).
+     */
+    private fun bloom(c: Canvas, shader: Shader, density: Float, short: Float) {
+        // Thin shapes (pills, button bars) get a narrower bloom so glows from opposite edges never meet in the middle.
+        val width = minOf(BLOOM_WIDTH_DP * density, short * BLOOM_MAX_SHARE)
+        val blur = minOf(BLOOM_BLUR_DP * density, width / 2f).coerceAtLeast(0.5f)
+        if (bloomBlur == null || blur != bloomBlurPx) {
+            bloomBlur = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            bloomBlurPx = blur
+        }
+        bloomPaint.maskFilter = bloomBlur
+        bloomPaint.shader = shader
+        bloomPaint.strokeWidth = width
+        c.drawPath(path, bloomPaint)
     }
 
     fun draw(c: Canvas, rect: RectF, radii: FloatArray, tint: Int, specular: Float, density: Float, st: GlassStyle) {
@@ -181,7 +197,13 @@ class GlassSkin {
     }
 
     companion object {
-        private val GLOW_WIDTHS_DP = floatArrayOf(3.5f, 8f, 14f, 22f)
+        /** Inner bloom: one stroke this wide (half falls inside the shape), blurred by [BLOOM_BLUR_DP]. */
+        private const val BLOOM_WIDTH_DP = 14f
+        private const val BLOOM_BLUR_DP = 7f
+        /** Most of a shape's short side the bloom stroke may be (it reaches about this far in, blur included). */
+        private const val BLOOM_MAX_SHARE = 0.3f
+        /** The four stacked strokes it replaces summed to about this much at the edge. */
+        private const val BLOOM_GAIN = 3
 
         fun uniform(r: Float) = FloatArray(8) { r }
 

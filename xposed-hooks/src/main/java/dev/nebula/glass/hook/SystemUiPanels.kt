@@ -84,6 +84,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
             Log.i(TAG, "notification bg field=${bgField?.name} radii=${radiiField?.name}")
         } else Log.w(TAG, "NotificationBackgroundView not found")
         hookPanelBlur()   // first: the panel windows set their blur at creation, before the slower view hooks finish
+        hookVolume(app.classLoader)
         try {
             val refresh = object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
@@ -109,14 +110,15 @@ class SystemUiPanels : IXposedHookLoadPackage {
             })
             // Same for the control centre's tile and media-button icons: drawn into a layer that is composited
             // as white (keeps each icon's shape and alpha). Sliders and album art are not tile / small icons.
+            // Icons take light or dark ink, whichever reads better on what is behind them ([lightInk]).
             XposedHelpers.findAndHookMethod(android.widget.ImageView::class.java, "onDraw", Canvas::class.java, object : XC_MethodHook() {
-                private val white = android.graphics.Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_IN) }
                 override fun beforeHookedMethod(p: MethodHookParam) {
                     try {
                         val iv = p.thisObject as android.widget.ImageView
-                        if (night(iv) || !(isPanelIcon(iv) || isStatusIcon(iv) || isPanelButton(iv)) || !glassPanel(iv)) return
+                        if (!(isPanelIcon(iv) || isStatusIcon(iv) || isPanelButton(iv) || isVolumeGlyph(iv)) || !glassPanel(iv)) return
+                        val paint = iconInk(iv) ?: return
                         val c = p.args[0] as Canvas
-                        p.setObjectExtra("layer", c.saveLayer(0f, 0f, iv.width.toFloat(), iv.height.toFloat(), white))
+                        p.setObjectExtra("layer", c.saveLayer(0f, 0f, iv.width.toFloat(), iv.height.toFloat(), paint))
                     } catch (_: Throwable) {}
                 }
                 override fun afterHookedMethod(p: MethodHookParam) {
@@ -130,11 +132,16 @@ class SystemUiPanels : IXposedHookLoadPackage {
                 override fun beforeHookedMethod(p: MethodHookParam) {
                     try {
                         val tv = p.thisObject as android.widget.TextView
-                        if (night(tv) || !(inControlCenter(tv) || inCCHeader(tv) || inShade(tv)) || !glassPanel(tv)) return
+                        if (!(inControlCenter(tv) || inCCHeader(tv) || inShade(tv) || inVolume(tv)) || !glassPanel(tv)) return
                         val cur = XposedHelpers.getIntField(tv, "mCurTextColor")
                         if (Color.alpha(cur) == 0) return
+                        // Light or dark, whichever contrasts with what is behind; before the first capture, the
+                        // old rule (white in light mode, Nubia's own in dark mode).
+                        val want = lightInk(tv) ?: if (night(tv)) return else true
+                        val isLight = Color.luminance(cur or 0xFF000000.toInt()) > 0.4f
+                        if (want == isLight) return
                         p.setObjectExtra("textColor", cur)
-                        XposedHelpers.setIntField(tv, "mCurTextColor", (cur and 0xFF000000.toInt()) or 0xFFFFFF)
+                        XposedHelpers.setIntField(tv, "mCurTextColor", (cur and 0xFF000000.toInt()) or (if (want) 0xFFFFFF else 0x000000))
                     } catch (_: Throwable) {}
                 }
                 override fun afterHookedMethod(p: MethodHookParam) {
@@ -297,8 +304,8 @@ class SystemUiPanels : IXposedHookLoadPackage {
         try {
             if (!expand) c.clipRect(0, clipT, v.width, h)
             rect.set(l.toFloat(), 0f, r.toFloat(), bgH.toFloat())
-            val radii = if (st.cornerDp != GlassStyle.ORIGINAL) cornerOverride(st, rect, dp)
-                else cardRadii(v, dp)
+            val radii = insetForOutline(rect, if (st.cornerDp != GlassStyle.ORIGINAL) cornerOverride(st, rect, dp)
+                else cardRadii(v, dp), st, dp)
             drawGlass(v, c, rect, radii, surface, st, null, dp)
         } finally {
             c.restoreToCount(save)
@@ -378,6 +385,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
                             val st = GlassSettings[surface]
                             val radius = p.args[1] as Int
                             val argb = p.args[2] as Int
+                            openRadius[surface] = radius
                             val key = surface.key
                             if (blurSeen.add(key)) Log.i(TAG, "panel blur ${surface.key} radius=$radius argb=#${Integer.toHexString(argb)}")
                             val t = p.thisObject as android.view.SurfaceControl.Transaction
@@ -390,7 +398,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
                             }
                             p.args[1] = (radius * Looks.PANEL_BLUR_SCALE * st.blur / 100f).toInt()
                             // The radius is the open progress in both themes; the scrim's alpha is not.
-                            val scrim = Looks.panelDim(surface, st) * (radius / Looks.NUBIA_BLUR_PX).coerceIn(0f, 1f)
+                            val scrim = windowScrim(surface, st)
                             p.args[2] = if (dim.set(t, window, surface, scrim)) 0 else (scrim * 255).toInt() shl 24
                         } catch (t: Throwable) { Log.e(TAG, "panel blur", t) }
                     }
@@ -510,7 +518,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
             Log.i(TAG, "media panel rect=$mediaRect view=${v.left},${v.top} ${v.width}x${v.height} container=${container.width}x${container.height} " +
                 "bg=${container.background?.javaClass?.name} outlineR=$own cornerR=$radius")
         }
-        drawGlass(v, c, mediaRect, radii, cardSurface(Surface.NOTIFICATION, v), st, null, dp)
+        // The container clips to the full rounded box; the ring around the inset glass stays just inside it.
+        val glassRadii = insetForOutline(mediaRect, radii, st, dp)
+        drawGlass(v, c, mediaRect, glassRadii, cardSurface(Surface.NOTIFICATION, v), st, null, dp)
         return true
     }
 
@@ -571,12 +581,26 @@ class SystemUiPanels : IXposedHookLoadPackage {
         val color = colorOf(d, host)
         val dp = host.resources.displayMetrics.density
         rect.set(d.bounds)
-        val radii = if (st.cornerDp != GlassStyle.ORIGINAL && !t.ownShape) cornerOverride(st, rect, dp)
+        var radii = if (st.cornerDp != GlassStyle.ORIGINAL && !t.ownShape) cornerOverride(st, rect, dp)
             else t.radii() ?: GlassSkin.uniform(16 * dp)
+        radii = insetForOutline(rect, radii, st, dp)
         // On-state tiles are a solid accent fill: keep them as a strong tint.
         val active = color?.takeIf { t.surface == Surface.CONTROL_CENTER && isSolid(it) }
         drawGlass(host, c, rect, radii, surface, st, active, dp)   // keyed by the view: Nubia swaps a row's drawable on every content refresh
         return true
+    }
+
+    /**
+     * The outline ring is drawn outside the glass, but tiles and cards fill their views edge to edge and the views
+     * clip at their bounds (the ring was cut along the straight edges and only showed at the rounded corners).
+     * Pulls [rect] in by the ring's width and returns the matching radii, so the ring lands inside the view.
+     */
+    private fun insetForOutline(rect: RectF, radii: FloatArray, st: GlassStyle, dp: Float): FloatArray {
+        if (st.outline <= 0.01f || st.outlineWidthDp <= 0.02f) return radii
+        val inset = st.outlineWidthDp * dp + 0.5f
+        if (rect.width() <= 4 * inset || rect.height() <= 4 * inset) return radii
+        rect.inset(inset, inset)
+        return FloatArray(8) { (radii[it] - inset).coerceAtLeast(0f) }
     }
 
     /** A notification card on the lock screen is the lock screen's: its own switch, look and material. */
@@ -597,6 +621,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
             surface == Surface.NOTIFICATION && !shadeOpen() -> Looks.headsUpBody(st, night)
             else -> Looks.panelBody(surface, st, night, active)
         }
+        if (surface == Surface.NOTIFICATION || surface == Surface.CONTROL_CENTER) noteGlassArea(host, r, surface, body, active != null)
         if (surface == Surface.LOCK_CARD && withBlur && drawLockCardLens(host, c, r, radii, st, body, dp)) {
             return
         }
@@ -606,7 +631,12 @@ class SystemUiPanels : IXposedHookLoadPackage {
             return
         }
         // Without the dim layer the scrim is in the window, and a blur region would be dimmed twice.
-        if (withBlur && dim.available) liveBlur(host, c, r, radii, st.blurPx(Looks.PANEL_CARD_BLUR_PX), Looks.panelSaturation(st))
+        if (withBlur && dim.available) {
+            val window = if (surface == Surface.CONTROL_CENTER) CC_WINDOW else SHADE_WINDOW
+            val px = if ((surface == Surface.NOTIFICATION || surface == Surface.CONTROL_CENTER) && windowOpen(window)) cardBlurPx(surface, st)
+                else st.blurPx(Looks.PANEL_CARD_BLUR_PX)
+            liveBlur(host, c, r, radii, px, Looks.panelSaturation(st))
+        }
         val rot = host.rotation
         if (kotlin.math.abs(rot) > 1f) {
             val rad = Math.toRadians((-rot).toDouble())
@@ -664,6 +694,317 @@ class SystemUiPanels : IXposedHookLoadPackage {
         }
     }
 
+    // ---- The volume flyout ----
+
+    /**
+     * Nubia's volume dialog root (`VolumeDialogBackView`) has a `ClipRectsDrawable` background that paints, under the
+     * slider panel, the optional second panel and the ringer button (its three rects, in the view's coordinates), a
+     * blurred screenshot taken once plus a dark wash and a soft shadow. With [Surface.VOLUME] on, the drawable draws a
+     * refractive lens per rect instead, over the live capture of what is behind the dialog: the dialog's window counts
+     * as an open panel window ([VOLUME_WINDOW]) while it is attached, so the panel capture loop runs and leaves it out.
+     */
+    private fun hookVolume(cl: ClassLoader) {
+        val back = XposedHelpers.findClassIfExists("com.zte.mifavor.views.VolumeDialogBackView", cl)
+        val clip = XposedHelpers.findClassIfExists("com.zte.mifavor.views.ClipRectsDrawable", cl)
+        if (back == null || clip == null) { Log.w(TAG, "volume dialog classes not found"); return }
+        try {
+            XposedHelpers.findAndHookMethod(back, "onAttachedToWindow", object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    val v = p.thisObject as View
+                    // The window surface exists after the first traversal.
+                    v.post { try { volumeShown(v, true) } catch (t: Throwable) { Log.e(TAG, "volume open", t) } }
+                }
+            })
+            XposedHelpers.findAndHookMethod(back, "onDetachedFromWindow", object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    try { volumeShown(p.thisObject as View, false) } catch (t: Throwable) { Log.e(TAG, "volume close", t) }
+                }
+            })
+            XposedHelpers.findAndHookMethod(clip, "draw", Canvas::class.java, object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    try { if (drawVolume(p.thisObject as Drawable, p.args[0] as Canvas)) p.result = null } catch (t: Throwable) {
+                        Log.e(TAG, "volume draw", t)   // Nubia's own background draws
+                    }
+                }
+            })
+            Log.i(TAG, "volume dialog hooks installed")
+        } catch (t: Throwable) {
+            Log.e(TAG, "volume hooks", t)
+        }
+        hookVolumeAssist(cl)
+        hookVolumeSlider(cl)
+    }
+
+    /**
+     * The music button beside the flyout (`MultiAppVolumesEntranceWindow`, its own window): `VolumeAssistIconContainer`
+     * with a `ShadowDrawable` background painting a shadow ring and a solid circle. With [Surface.VOLUME] on it is a
+     * refractive glass circle like the flyout's panels; the window is left out of the capture while attached.
+     */
+    private fun hookVolumeAssist(cl: ClassLoader) {
+        val box = XposedHelpers.findClassIfExists("com.zte.feature.volume.zsound.VolumeAssistIconContainer", cl)
+        val shadow = XposedHelpers.findClassIfExists("com.zte.feature.volume.zsound.ShadowDrawable", cl)
+        if (box == null || shadow == null) { Log.w(TAG, "volume music button classes not found"); return }
+        try {
+            XposedHelpers.findAndHookMethod(box, "onAttachedToWindow", object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    val v = p.thisObject as View
+                    v.post { try { assistShown(v, true) } catch (t: Throwable) { Log.e(TAG, "volume music open", t) } }
+                }
+            })
+            XposedHelpers.findAndHookMethod(box, "onDetachedFromWindow", object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    try { assistShown(p.thisObject as View, false) } catch (t: Throwable) { Log.e(TAG, "volume music close", t) }
+                }
+            })
+            XposedHelpers.findAndHookMethod(shadow, "draw", Canvas::class.java, object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    try { if (drawAssist(p.thisObject as Drawable, p.args[0] as Canvas)) p.result = null } catch (t: Throwable) {
+                        Log.e(TAG, "volume music draw", t)
+                    }
+                }
+            })
+            Log.i(TAG, "volume music button hooks installed")
+        } catch (t: Throwable) {
+            Log.e(TAG, "volume music hooks", t)
+        }
+    }
+
+    private var assistHost: java.lang.ref.WeakReference<View>? = null
+    /** The button's round face (ring + disc), which the glass circle takes the place of. */
+    private var assistFace: java.lang.ref.WeakReference<View>? = null
+    private val assistFaces = WeakHashMap<Drawable, Boolean>()
+    private var assistFacesHooked = false
+    private var faceSkipLogged = false
+
+    /** Skips the ring and disc drawables (by identity) while the music button is glass. */
+    private fun hookAssistFaces() {
+        if (assistFacesHooked) return
+        assistFacesHooked = true
+        val skip = object : XC_MethodHook() {
+            override fun beforeHookedMethod(p: MethodHookParam) {
+                if (assistFaces.isEmpty() || assistFaces[p.thisObject] != true) return
+                try {
+                    val host = assistHost?.get() ?: return
+                    if (GlassSettings[Surface.VOLUME, night(host)].enabled && !reducedTransparency(host)) {
+                        p.result = null
+                        if (!faceSkipLogged) { faceSkipLogged = true; Log.i(TAG, "volume music face skipped: ${p.thisObject.javaClass.name}") }
+                    }
+                } catch (t: Throwable) { Log.e(TAG, "volume music face", t) }
+            }
+        }
+        try {
+            XposedHelpers.findAndHookMethod(android.graphics.drawable.GradientDrawable::class.java, "draw", Canvas::class.java, skip)
+            XposedHelpers.findAndHookMethod(android.graphics.drawable.LayerDrawable::class.java, "draw", Canvas::class.java, skip)
+        } catch (t: Throwable) { Log.e(TAG, "volume music face hooks", t) }
+    }
+
+    private fun assistShown(v: View, shown: Boolean) {
+        followMoves(v, shown && v.isAttachedToWindow)
+        if (shown) {
+            if (!v.isAttachedToWindow) return
+            assistHost = java.lang.ref.WeakReference(v)
+            val sc = try {
+                XposedHelpers.callMethod(XposedHelpers.callMethod(v, "getViewRootImpl"), "getSurfaceControl") as? android.view.SurfaceControl
+            } catch (t: Throwable) { Log.w(TAG, "volume music surface", t); null }
+            if (sc != null && sc.isValid) panelSurfaces[ASSIST_WINDOW] = sc
+            setWindowOpen(ASSIST_WINDOW, true)
+            // Nubia's button face: a white ring (volume_assist_bg's image) and a blue disc (volume_assist_icon's
+            // background) over the shadow drawable. Glass replaces both; the note on top stays and takes the ink.
+            fun walk(x: View) {
+                when (idName(x)) {
+                    "volume_assist_bg" -> (x as? android.widget.ImageView)?.drawable?.let { assistFaces[it] = true }
+                    "volume_assist_icon" -> x.background?.let { assistFaces[it] = true }
+                    "volume_assist_icon_container" -> assistFace = java.lang.ref.WeakReference(x)
+                }
+                if (x is android.view.ViewGroup) for (k in 0 until x.childCount) walk(x.getChildAt(k))
+            }
+            walk(v)
+            hookAssistFaces()
+            Log.i(TAG, "volume music button: ${assistFaces.size} face drawables, face view ${assistFace?.get() != null}")
+            for (d in assistFaces.keys) d.invalidateSelf()
+            v.invalidate()
+        } else {
+            if (assistHost?.get() === v) assistHost = null
+            panelSurfaces.remove(ASSIST_WINDOW)
+            setWindowOpen(ASSIST_WINDOW, false)
+        }
+    }
+
+    private fun drawAssist(d: Drawable, c: Canvas): Boolean {
+        val host = assistHost?.get() ?: return false
+        if (host.background !== d) return false
+        val night = night(host)
+        val st = GlassSettings[Surface.VOLUME, night]
+        if (!st.enabled || reducedTransparency(host)) return false
+        val dp = host.resources.displayMetrics.density
+        val face = assistFace?.get()?.takeIf { it.width > 0 && it.isAttachedToWindow }
+        val r: Float
+        if (face != null) {
+            // The glass circle is the button's own face, where Nubia's ring and disc were.
+            val a = IntArray(2).also { face.getLocationInWindow(it) }
+            val h = IntArray(2).also { host.getLocationInWindow(it) }
+            r = face.width / 2f
+            val cx = a[0] - h[0] + face.width / 2f
+            val cy = a[1] - h[1] + face.height / 2f
+            volumeRect.set(cx - r, cy - r, cx + r, cy + r)
+        } else {
+            r = (XposedHelpers.getFloatField(d, "radius")).takeIf { it > 1f } ?: return false
+            val b = d.bounds
+            volumeRect.set(b.exactCenterX() - r, b.exactCenterY() - r, b.exactCenterX() + r, b.exactCenterY() + r)
+        }
+        val body = Looks.panelBody(Surface.CONTROL_CENTER, st, night, null)
+        noteGlassArea(host, volumeRect, Surface.VOLUME, body, false)
+        val cap = panelCapture?.takeIf { !it.isRecycled }
+        if (cap != null && c.isHardwareAccelerated && drawVolumeLens(host, c, 3, volumeRect, r, st, body, dp, night)) return true
+        skin.drawPanel(c, volumeRect, GlassSkin.uniform(r), body, Looks.specular(Surface.CONTROL_CENTER) * st.glow, dp, st)
+        return true
+    }
+
+    /**
+     * The flyout's volume bars (`ColorSeekBarZTE`, rotated 270°): Nubia draws a flat track, a gradient fill bitmap and
+     * a thumb dot. With [Surface.VOLUME] on, track and fill are glass skins (the fill tinted in Nubia's stream colour,
+     * so it reads as coloured glass) and the dot is kept.
+     */
+    private fun hookVolumeSlider(cl: ClassLoader) {
+        val bar = XposedHelpers.findClassIfExists("com.zte.mifavor.widget.ColorSeekBarZTE", cl) ?: run {
+            Log.w(TAG, "volume slider class not found"); return
+        }
+        try {
+            XposedHelpers.findAndHookMethod(bar, "onDraw", Canvas::class.java, object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    try { if (drawVolumeBar(p.thisObject as View, p.args[0] as Canvas)) p.result = null } catch (t: Throwable) {
+                        Log.e(TAG, "volume bar draw", t)
+                    }
+                }
+            })
+            Log.i(TAG, "volume slider hook installed")
+        } catch (t: Throwable) {
+            Log.e(TAG, "volume slider hook", t)
+        }
+    }
+
+    private fun drawVolumeBar(v: View, c: Canvas): Boolean {
+        if (!inVolume(v) || reducedTransparency(v)) return false
+        return VolumeBars.draw(v, c)
+    }
+
+    /** The volume dialog's root while shown: the host the lenses are drawn for. */
+    private var volumeHost: java.lang.ref.WeakReference<View>? = null
+    /** The flyout's three panels, then the music button (index 3). */
+    private val volumeLenses = arrayOfNulls<LensGlass>(4)
+    private val volumeRadii = Array(4) { FloatArray(4) }
+    private val volumeRect = RectF()
+
+    /** Volume flyout views whose glass is re-recorded when they move ([followMoves]), with their listener. */
+    private val moveWatch = WeakHashMap<View, Pair<android.view.ViewTreeObserver, android.view.ViewTreeObserver.OnPreDrawListener>>()
+
+    /**
+     * The flyout and the music button slide in and out by their translation (a property animation), which moves the
+     * recorded drawing without drawing it again: the glass then showed what was behind the panel where it last drew,
+     * sliding along with it, and snapped back when the animation ended (the flyout's blink, seen frame by frame in a
+     * screen recording). Each frame its screen position changed, the view is redrawn so the lens samples the backdrop
+     * where the panel is now.
+     */
+    private fun followMoves(v: View, on: Boolean) {
+        moveWatch.remove(v)?.let { (vto, l) -> try { if (vto.isAlive) vto.removeOnPreDrawListener(l) } catch (_: Throwable) {} }
+        if (!on) return
+        val at = IntArray(2).also { v.getLocationOnScreen(it) }
+        val now = IntArray(2)
+        val l = android.view.ViewTreeObserver.OnPreDrawListener {
+            try {
+                v.getLocationOnScreen(now)
+                if (now[0] != at[0] || now[1] != at[1]) { at[0] = now[0]; at[1] = now[1]; v.invalidate() }
+            } catch (_: Throwable) {}
+            true
+        }
+        val vto = v.viewTreeObserver
+        vto.addOnPreDrawListener(l)
+        moveWatch[v] = vto to l
+    }
+
+    private fun volumeShown(v: View, shown: Boolean) {
+        followMoves(v, shown && v.isAttachedToWindow)
+        if (shown) {
+            if (!v.isAttachedToWindow) return
+            volumeHost = java.lang.ref.WeakReference(v)
+            val sc = try {
+                XposedHelpers.callMethod(XposedHelpers.callMethod(v, "getViewRootImpl"), "getSurfaceControl") as? android.view.SurfaceControl
+            } catch (t: Throwable) { Log.w(TAG, "volume surface", t); null }
+            if (sc != null && sc.isValid) panelSurfaces[VOLUME_WINDOW] = sc
+            setWindowOpen(VOLUME_WINDOW, true)
+            v.invalidate()
+        } else {
+            if (volumeHost?.get() === v) volumeHost = null
+            panelSurfaces.remove(VOLUME_WINDOW)
+            setWindowOpen(VOLUME_WINDOW, false)
+        }
+    }
+
+    /** True when the volume panels were drawn as glass (Nubia's drawable is skipped). */
+    private fun drawVolume(d: Drawable, c: Canvas): Boolean {
+        val host = volumeHost?.get() ?: return false
+        if (host.background !== d) return false
+        val night = night(host)
+        val st = GlassSettings[Surface.VOLUME, night]
+        if (!st.enabled || reducedTransparency(host)) return false
+        val dp = host.resources.displayMetrics.density
+        val rad = (XposedHelpers.callMethod(d, "getRad") as Number).toFloat()
+        val radExpanded = (XposedHelpers.callMethod(d, "getRadExpaned") as Number).toFloat()
+        val rects = arrayOf("rowsRect", "rows2Rect", "ringerRect").map { XposedHelpers.getObjectField(d, it) as RectF }
+        // The control centre's body for the mode (light glass in light mode, user report); the glyphs then take light
+        // or dark ink by contrast ([lightInk]), so the glass area of each panel is noted for it.
+        val body = Looks.panelBody(Surface.CONTROL_CENTER, st, night, null)
+        val cap = panelCapture?.takeIf { !it.isRecycled }
+        // One area per host view: the union of the flyout's panels (same body, so the ink estimate is the same).
+        val all = RectF()
+        rects.forEach { if (!it.isEmpty) all.union(it) }
+        if (!all.isEmpty) noteGlassArea(host, all, Surface.VOLUME, body, false)
+        rects.forEachIndexed { i, src ->
+            if (src.isEmpty) return@forEachIndexed
+            val corner = when {
+                st.cornerDp != GlassStyle.ORIGINAL -> cornerOverride(st, src, dp)[0]
+                i == 0 && src.width() > rad * 2 -> radExpanded
+                else -> rad
+            }.coerceAtMost(minOf(src.width(), src.height()) / 2f)
+            volumeRect.set(src)
+            val radii = GlassSkin.uniform(corner)
+            if (cap != null && c.isHardwareAccelerated && drawVolumeLens(host, c, i, volumeRect, corner, st, body, dp, night)) return@forEachIndexed
+            skin.drawPanel(c, volumeRect, radii, body, Looks.specular(Surface.CONTROL_CENTER) * st.glow, dp, st)
+        }
+        return true
+    }
+
+    /**
+     * Blur under the volume flyout. Unlike the control centre's tiles there is no window blur behind it, so the lens
+     * carries all of it: Nubia's full panel radius, scaled by the control centre look's Blur.
+     */
+    private fun volumeBlurPx(): Float =
+        Looks.NUBIA_BLUR_PX * GlassSettings[Surface.VOLUME].blur / 100f
+
+    private fun drawVolumeLens(host: View, c: Canvas, i: Int, r: RectF, corner: Float, st: GlassStyle, body: Int, dp: Float, night: Boolean): Boolean {
+        val root = host.rootView ?: return false
+        if (root.width <= 0 || root.height <= 0) return false
+        val back = panelBackdrop ?: PanelBackdrop(host.context.applicationContext).also {
+            panelBackdrop = it
+            WallpaperBackdrop.sharedBlurred(host.context).addListener { redrawCards() }
+        }
+        // The capture is display-sized; the backdrop is laid out to the display so the lens maps screen to capture.
+        val dm = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION") (host.display ?: return false).getRealMetrics(dm)
+        back.layoutTo(dm.widthPixels, dm.heightPixels)
+        back.capture = panelCapture
+        back.blur = panelBlur
+        back.veil = Looks.volumeVeil(st, night)
+        val lens = volumeLenses[i] ?: Looks.base(Surface.CONTROL_CENTER, host.context, night).also { volumeLenses[i] = it }
+        Looks.style(lens, Surface.CONTROL_CENTER, dp, corner, night = night, preBlurred = true, st = st)
+        lens.glassTint = body
+        lens.frostCoat = !st.tinted
+        val r4 = volumeRadii[i]
+        r4.fill(corner)
+        lens.cornerRadii4 = r4
+        return lens.draw(c, host, back, r)
+    }
+
     // ---- What is behind the shade / control centre, for their cards' lens ----
 
     /** The panels' window surfaces, from the blur call: left out of the capture so only what is behind remains. */
@@ -701,13 +1042,24 @@ class SystemUiPanels : IXposedHookLoadPackage {
                 null
             }
             noteCaptureTime((SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000f)
+            val luma = if (out != null && started - lumaAt >= LUMA_INTERVAL_MS) { lumaAt = started; measureLuma(excludes) } else null
             main.post {
+                if (luma != null && gen == captureGen) setBackLuma(luma)
                 if (gen != captureGen || windowsOpen.values.none { it }) return@post
                 // Never recycled here: the render thread may still draw the previous capture; the GC frees it.
                 panelCapture = out
                 if (out != null) {
-                    panelBlur.update(out, CAPTURE_BLUR_PX * CAPTURE_SCALE * GlassSettings[Surface.NOTIFICATION].blur / 100f)
+                    // Exactly the open window's own blur, so cards and tiles match the panel background around them.
+                    val volumeOnly = (windowsOpen[VOLUME_WINDOW] == true || windowsOpen[ASSIST_WINDOW] == true) &&
+                        windowsOpen[CC_WINDOW] != true && windowsOpen[SHADE_WINDOW] != true
+                    val px = if (volumeOnly) volumeBlurPx() else {
+                        val s = if (windowOpen(CC_WINDOW)) Surface.CONTROL_CENTER else Surface.NOTIFICATION
+                        cardBlurPx(s, GlassSettings[s])
+                    }
+                    panelBlur.update(out, px * CAPTURE_SCALE)
                     redrawCards()
+                    volumeHost?.get()?.invalidate()
+                    assistHost?.get()?.invalidate()
                 }
                 val wait = (CAPTURE_INTERVAL_MS - (SystemClock.uptimeMillis() - started)).coerceAtLeast(0L)
                 main.postDelayed({ captureLoop(gen) }, wait)
@@ -738,7 +1090,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private var captureCall: Method? = null
     private var asBitmap: Method? = null
 
-    private fun captureDisplay(excludes: Array<android.view.SurfaceControl>): android.graphics.Bitmap? {
+    private fun captureDisplay(excludes: Array<android.view.SurfaceControl>, scale: Float = CAPTURE_SCALE): android.graphics.Bitmap? {
         val token = captureToken ?: run {
             val app = android.app.AndroidAppHelper.currentApplication() ?: return null
             val dm = app.getSystemService(android.hardware.display.DisplayManager::class.java) ?: return null
@@ -757,7 +1109,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         }
         val b = builderCtor!!.newInstance(token)
         setExcludes!!.invoke(b, excludes)
-        setScale!!.invoke(b, CAPTURE_SCALE)
+        setScale!!.invoke(b, scale)
         val shot = captureCall!!.invoke(null, buildArgs!!.invoke(b)) ?: return null
         val getBitmap = asBitmap ?: shot.javaClass.getMethod("asBitmap").also { asBitmap = it }
         // A hardware bitmap over the capture's buffer: drawn and blurred on the GPU ([panelBlur]), never copied.
@@ -789,6 +1141,226 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
     private val panelBlur = PanelBlur()
 
+    // ---- Text and icon colour by contrast with what is really behind them ----
+
+    /** Relative luminance (linear, 0..1) of what is behind the panels, at [LUMA_SCALE] of the display. */
+    private class LumaMap(val w: Int, val h: Int, val l: FloatArray) {
+        /** Mean over the screen rect, in display px. */
+        fun mean(left: Float, top: Float, right: Float, bottom: Float): Float {
+            val x0 = (left * LUMA_SCALE).toInt().coerceIn(0, w - 1)
+            val x1 = (right * LUMA_SCALE).toInt().coerceIn(x0, w - 1)
+            val y0 = (top * LUMA_SCALE).toInt().coerceIn(0, h - 1)
+            val y1 = (bottom * LUMA_SCALE).toInt().coerceIn(y0, h - 1)
+            var sum = 0f
+            for (y in y0..y1) for (x in x0..x1) sum += l[y * w + x]
+            return sum / ((x1 - x0 + 1) * (y1 - y0 + 1))
+        }
+
+        fun differs(o: LumaMap?): Boolean {
+            if (o == null || o.w != w || o.h != h) return true
+            var d = 0f
+            for (i in l.indices) d += kotlin.math.abs(l[i] - o.l[i])
+            return d / l.size > LUMA_CHANGE
+        }
+    }
+
+    @Volatile private var backLuma: LumaMap? = null
+    @Volatile private var lumaAt = 0L
+
+    private val linear = FloatArray(256) { i ->
+        val v = i / 255.0
+        (if (v <= 0.04045) v / 12.92 else Math.pow((v + 0.055) / 1.055, 2.4)).toFloat()
+    }
+
+    /** A tiny capture of what is behind the panels, as luminance. Capture thread. */
+    private fun measureLuma(excludes: Array<android.view.SurfaceControl>): LumaMap? = try {
+        val hw = captureDisplay(excludes, LUMA_SCALE)
+        val sw = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+        if (sw == null) null else {
+            val px = IntArray(sw.width * sw.height)
+            sw.getPixels(px, 0, sw.width, 0, 0, sw.width, sw.height)
+            val l = FloatArray(px.size) { i ->
+                val c = px[i]
+                0.2126f * linear[(c shr 16) and 0xFF] + 0.7152f * linear[(c shr 8) and 0xFF] + 0.0722f * linear[c and 0xFF]
+            }
+            LumaMap(sw.width, sw.height, l).also { sw.recycle() }
+        }
+    } catch (t: Throwable) {
+        Log.w(TAG, "panel luma", t); null
+    }
+
+    /** New luminance under the panels: text and icons whose best colour may have changed are redrawn. Main thread. */
+    private fun setBackLuma(m: LumaMap) {
+        val changed = m.differs(backLuma)
+        backLuma = m
+        if (!changed) return
+        for (root in panelRoots.keys.toList()) if (root.isAttachedToWindow && root.isShown) redrawContent(root)
+    }
+
+    /** Where a card or tile's glass is (host-local rect), its glass body, and whether it is an on-state tile. */
+    private class GlassArea(val r: RectF = RectF(), var surface: Surface = Surface.NOTIFICATION, var body: Int = 0, var active: Boolean = false)
+
+    private val glassAreas = WeakHashMap<View, GlassArea>()
+    private val inkLight = WeakHashMap<View, Boolean>()
+    private val panelRoots = WeakHashMap<View, Boolean>()
+    private val inkAt = IntArray(2)
+    private val areaAt = IntArray(2)
+
+    private fun noteGlassArea(host: View, r: RectF, surface: Surface, body: Int, active: Boolean) {
+        if (kotlin.math.abs(host.rotation) > 1f) return   // the rotated sliders carry no text
+        val a = glassAreas.getOrPut(host) { GlassArea() }
+        a.r.set(r); a.surface = surface; a.body = body; a.active = active
+    }
+
+    private val whiteInk = android.graphics.Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_IN) }
+    private val darkInk = android.graphics.Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(0xFF111114.toInt(), android.graphics.PorterDuff.Mode.SRC_IN) }
+
+    /**
+     * The layer paint that recolours an icon at [v], or null to keep Nubia's own (dark in light mode, light in dark
+     * mode; on-state tiles keep theirs). Before the first capture: white in light mode, as before.
+     */
+    private fun iconInk(v: View): android.graphics.Paint? {
+        val night = night(v)
+        // The volume flyout's own glyphs are white in both modes.
+        if (inVolume(v)) return if (lightInk(v) ?: true) null else darkInk
+        val want = lightInk(v) ?: if (night) return null else true
+        if (want == night) return null
+        return if (want) whiteInk else darkInk
+    }
+
+    /** The smallest card / tile glass under the screen point, or null over the panel's own background. */
+    private fun glassAreaAt(x: Float, y: Float): GlassArea? {
+        var best: GlassArea? = null
+        var bestSize = Float.MAX_VALUE
+        for ((host, a) in glassAreas) {
+            if (!host.isAttachedToWindow || !host.isShown) continue
+            host.getLocationOnScreen(areaAt)
+            val l = areaAt[0] + a.r.left; val t = areaAt[1] + a.r.top
+            if (x < l || y < t || x > l + a.r.width() || y > t + a.r.height()) continue
+            val size = a.r.width() * a.r.height()
+            if (size < bestSize) { best = a; bestSize = size }
+        }
+        return best
+    }
+
+    /**
+     * Whether light ink reads better than dark at [v], from the luminance of what is behind it after the panel's
+     * dim and, on a card or tile, its glass body. Null when unknown (no capture yet) or on an on-state tile, whose
+     * solid fill keeps Nubia's own colours. A little hysteresis keeps text from flickering on busy backdrops.
+     */
+    private fun lightInk(v: View): Boolean? {
+        val map = backLuma ?: return null
+        if (v.width <= 0 || v.height <= 0) return null
+        v.getLocationOnScreen(inkAt)
+        val area = glassAreaAt(inkAt[0] + v.width / 2f, inkAt[1] + v.height / 2f)
+        if (area?.active == true) return null
+        val night = night(v)
+        val volume = area?.surface == Surface.VOLUME || (area == null && inVolume(v))
+        // Off the glass in dark mode (tile labels, headers): Nubia's dark panel window adds its own wash, which the
+        // estimate below does not model, so a light home screen behind turned the labels dark on a dark panel
+        // (user report). The dark panel is dark by design there: keep light ink.
+        if (area == null && night && !volume) return true
+        val surface = if (area?.surface == Surface.CONTROL_CENTER || (area == null && inControlCenter(v))) Surface.CONTROL_CENTER else Surface.NOTIFICATION
+        val st = GlassSettings[surface, night]
+        val pad = 24f * v.resources.displayMetrics.density
+        var l = map.mean(inkAt[0] - pad, inkAt[1] - pad, inkAt[0] + v.width + pad, inkAt[1] + v.height + pad)
+        if (volume) {
+            // The flyout has no window wash: only the lens veil ([Looks.volumeVeil]) and, on its glass, the body.
+            val veil = Looks.volumeVeil(GlassSettings[Surface.VOLUME, night], night)
+            val va = Color.alpha(veil) / 255f
+            l = va * Color.luminance(veil or 0xFF000000.toInt()) + (1f - va) * l
+            if (area != null) {
+                val a = Color.alpha(area.body) / 255f
+                l = a * Color.luminance(area.body or 0xFF000000.toInt()) + (1f - a) * l
+            }
+        } else if (area == null) {
+            l *= 1f - windowScrim(surface, st)
+        } else {
+            // One ink for every card / tile of the panel: deciding per view under each card gave white text on some
+            // cards and black on the next (user report). What is behind all of them, weighted by size, decides.
+            l = panelCardLuma(map, area.surface) ?: l
+            l *= 1f - cardScrim(surface, st)
+            val a = Color.alpha(area.body) / 255f
+            l = a * Color.luminance(area.body or 0xFF000000.toInt()) + (1f - a) * l
+            val prev = panelInk[area.surface]
+            val light = when (prev) {
+                true -> l < INK_EDGE * INK_HYSTERESIS
+                false -> l < INK_EDGE / INK_HYSTERESIS
+                null -> l < INK_EDGE
+            }
+            panelInk[area.surface] = light
+            // Each view applies the ink when it draws: after a flip (swiping to the control centre and back moves
+            // the cards over a different backdrop) the views not drawn since kept the old ink, so cards disagreed
+            // until a refresh (user report). Redraw the whole panel's text on a change.
+            if (prev != null && prev != light) redrawPanelInk(area.surface)
+            return light
+        }
+        val light = when (inkLight[v]) {
+            true -> l < INK_EDGE * INK_HYSTERESIS
+            false -> l < INK_EDGE / INK_HYSTERESIS
+            null -> l < INK_EDGE
+        }
+        inkLight[v] = light
+        return light
+    }
+
+    /** Text and glyphs of every card / tile of [s], redrawn on the next frame (after the current draw). */
+    private fun redrawPanelInk(s: Surface) {
+        // From the window root: a card's glass host can be its background view, beside its text rather than above it.
+        val roots = glassAreas.entries.filter { it.value.surface == s && it.key.isAttachedToWindow }.map { it.key.rootView }.toSet()
+        if (roots.isEmpty()) return
+        main.post { try { for (h in roots) redrawContent(h) } catch (t: Throwable) { Log.e(TAG, "ink redraw", t) } }
+    }
+
+    /** The ink last chosen for each panel's cards / tiles (hysteresis is per panel, not per view). */
+    private val panelInk = java.util.EnumMap<Surface, Boolean>(Surface::class.java)
+    private val panelLumaCache = java.util.EnumMap<Surface, Float>(Surface::class.java)
+    private var panelLumaMap: LumaMap? = null
+    private var panelLumaAt = 0L
+
+    /**
+     * Mean luminance behind every visible, non-active card / tile of [s], weighted by area; null when there is none.
+     * Cached per luminance map for [PANEL_LUMA_MS] (cards move while scrolling, the map updates every 250 ms).
+     */
+    private fun panelCardLuma(map: LumaMap, s: Surface): Float? {
+        val now = SystemClock.uptimeMillis()
+        if (panelLumaMap !== map || now - panelLumaAt > PANEL_LUMA_MS) {
+            panelLumaMap = map; panelLumaAt = now; panelLumaCache.clear()
+        }
+        panelLumaCache[s]?.let { return it }
+        var sum = 0f
+        var weight = 0f
+        for ((host, a) in glassAreas) {
+            if (a.surface != s || a.active || !host.isAttachedToWindow || !host.isShown) continue
+            host.getLocationOnScreen(areaAt)
+            val w = a.r.width() * a.r.height()
+            if (w <= 0f) continue
+            val l = areaAt[0] + a.r.left; val t = areaAt[1] + a.r.top
+            sum += map.mean(l, t, l + a.r.width(), t + a.r.height()) * w
+            weight += w
+        }
+        if (weight <= 0f) return null
+        return (sum / weight).also { panelLumaCache[s] = it }
+    }
+
+    /** Nubia's blur radius per panel window as last set: it is the panel's open progress (full open ~150 px). */
+    private val openRadius = java.util.concurrent.ConcurrentHashMap<Surface, Int>()
+
+    /** The blur the panel window [s] shows behind its cards now, full-resolution px. */
+    private fun windowBlurPx(s: Surface, st: GlassStyle): Float =
+        (openRadius[s] ?: Looks.NUBIA_BLUR_PX.toInt()) * Looks.PANEL_BLUR_SCALE * st.blur / 100f
+
+    /** The blur behind [s]'s cards / tiles: the window's, unless set apart in the part's settings. */
+    private fun cardBlurPx(s: Surface, st: GlassStyle): Float = windowBlurPx(s, st) * GlassSettings.config.shapes.cardBlurFactor(s)
+
+    /** The scrim over what [s]'s cards / tiles show: the window's, unless set apart. */
+    private fun cardScrim(s: Surface, st: GlassStyle): Float =
+        (windowScrim(s, st) * GlassSettings.config.shapes.cardDimFactor(s)).coerceIn(0f, 1f)
+
+    /** The black scrim under panel window [s] now (0..1): its Dim, scaled by how far it is open. */
+    private fun windowScrim(s: Surface, st: GlassStyle): Float =
+        Looks.panelDim(s, st) * ((openRadius[s] ?: Looks.NUBIA_BLUR_PX.toInt()) / Looks.NUBIA_BLUR_PX).coerceIn(0f, 1f)
+
     /**
      * The lock cards' lens for the shade and control centre. Only over the home screen: their window blur shows
      * whatever is behind, and SystemUI can sample the wallpaper but not another app's window, so over an app (and
@@ -814,16 +1386,15 @@ class SystemUiPanels : IXposedHookLoadPackage {
         back.layoutTo(root.width, root.height)
         back.capture = cap
         back.blur = panelBlur
-        back.veil = Color.argb((Looks.panelDim(surface, st) * 255).toInt(), 0, 0, 0)
+        back.veil = Color.argb((cardScrim(surface, st) * 255).toInt(), 0, 0, 0)
         watchPanelLenses(root)
         host.getLocationOnScreen(hostAt)
         panelLensAt[host] = (hostAt[0].toLong() shl 32) or (hostAt[1].toLong() and 0xffffffffL)
 
         val night = night(host)
         val lens = panelLenses.getOrPut(host) { Looks.base(surface, host.context, night) }
-        val preBlurred = st.blur <= 100
-        Looks.style(lens, surface, dp, radii[0], night = night, preBlurred = preBlurred, st = st)
-        if (!preBlurred) lens.blurRadiusOverride = (((st.blur - 100) / 100f) * 14f * dp / 3f).coerceIn(0f, 18f)
+        // The backdrop already carries the window's blur and scrim: the lens adds no blur of its own.
+        Looks.style(lens, surface, dp, radii[0], night = night, preBlurred = true, st = st)
         lens.glassTint = body
         lens.frostCoat = !st.tinted
         val r4 = panelLensRadii.getOrPut(host) { FloatArray(4) }
@@ -1353,7 +1924,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         var hit = false
         var attached = false
         while (p is View) {
-            if (p.javaClass.name == "com.zte.controlcenter.ControlPanelWindowView") { hit = true; break }
+            if (p.javaClass.name == "com.zte.controlcenter.ControlPanelWindowView") { hit = true; panelRoots[p] = true; break }
             attached = p.parent == null && p.isAttachedToWindow
             p = p.parent
         }
@@ -1419,9 +1990,38 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun idName(v: View): String? =
         if (v.id == View.NO_ID) null else try { v.resources.getResourceEntryName(v.id) } catch (_: Throwable) { null }
 
+    private val inVolumeCache = WeakHashMap<View, Boolean>()
+
+    /** Inside the volume flyout (`VolumeDialogBackView`); its root is registered for ink redraws. */
+    private fun inVolume(v: View): Boolean {
+        inVolumeCache[v]?.let { return it }
+        var p: Any? = v
+        var hit = false
+        while (p is View) {
+            if (p.javaClass.name == VOLUME_BACK || p.javaClass.name == ASSIST_ROOT) { hit = true; panelRoots[p] = true; break }
+            p = p.parent
+        }
+        if (v.isAttachedToWindow) inVolumeCache[v] = hit
+        return hit
+    }
+
+    /**
+     * A volume-flyout glyph that follows the ink: neutral ones only (no tint, or a grey / white one). Nubia's
+     * accent-tinted stream and ringer icons keep their colour, which reads on light and dark glass alike.
+     */
+    private fun isVolumeGlyph(iv: android.widget.ImageView): Boolean {
+        if (!inVolume(iv)) return false
+        // The music button's ring and disc are its face (replaced by glass), not glyphs.
+        val id = idName(iv)
+        if (id == "volume_assist_bg" || id == "volume_assist_icon") return false
+        val tint = iv.imageTintList?.defaultColor ?: return true
+        val hsv = FloatArray(3).also { Color.colorToHSV(tint, it) }
+        return hsv[1] < 0.2f
+    }
+
     /** Whether the panel holding [v] is glass, so dimmed and in need of light text and icons. */
     private fun glassPanel(v: View): Boolean {
-        val surface = if (inControlCenter(v)) Surface.CONTROL_CENTER else Surface.NOTIFICATION
+        val surface = if (inVolume(v)) Surface.VOLUME else if (inControlCenter(v)) Surface.CONTROL_CENTER else Surface.NOTIFICATION
         return GlassSettings[surface, night(v)].enabled && !reducedTransparency(v)
     }
 
@@ -1443,13 +2043,13 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun hookStatusDraw(cls: Class<*>) {
         if (!statusDrawHooked.add(cls)) return
         val m = XposedHelpers.findMethodExactIfExists(cls, "onDraw", Canvas::class.java) ?: return
-        val white = android.graphics.Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_IN) }
         XposedBridge.hookMethod(m, object : XC_MethodHook() {
             override fun beforeHookedMethod(p: MethodHookParam) {
                 try {
                     val v = p.thisObject as View
-                    if (night(v) || !isStatusIcon(v) || !glassPanel(v)) return
-                    p.setObjectExtra("layer", (p.args[0] as Canvas).saveLayer(0f, 0f, v.width.toFloat(), v.height.toFloat(), white))
+                    if (!isStatusIcon(v) || !glassPanel(v)) return
+                    val paint = iconInk(v) ?: return
+                    p.setObjectExtra("layer", (p.args[0] as Canvas).saveLayer(0f, 0f, v.width.toFloat(), v.height.toFloat(), paint))
                 } catch (_: Throwable) {}
             }
             override fun afterHookedMethod(p: MethodHookParam) {
@@ -1474,7 +2074,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         inShadeCache[v]?.let { return it }
         var p: Any? = v
         var hit = false
-        while (p is View) { if (p.javaClass.simpleName == "NotificationShadeWindowView") { hit = true; break }; p = p.parent }
+        while (p is View) { if (p.javaClass.simpleName == "NotificationShadeWindowView") { hit = true; panelRoots[p] = true; break }; p = p.parent }
         if (v.isAttachedToWindow) inShadeCache[v] = hit
         return hit
     }
@@ -1691,12 +2291,25 @@ class SystemUiPanels : IXposedHookLoadPackage {
         private var installed = false
         private const val SHADE_WINDOW = "NotificationShadeWindowView"
         private const val CC_WINDOW = "ControlPanelWindowView"
+        private const val VOLUME_WINDOW = "VolumeDialog"
+        private const val VOLUME_BACK = "com.zte.mifavor.views.VolumeDialogBackView"
+        /** The music button window beside the volume flyout. */
+        private const val ASSIST_WINDOW = "MultiAppVolumesEntranceWindow"
+        private const val PANEL_LUMA_MS = 120L
+        private const val ASSIST_ROOT ="com.zte.feature.volume.zsound.VolumeAssistIconContainer"
         private const val LAUNCHER_PKG = "com.zte.mifavor.launcher"
         /** The behind-panel capture: quarter size, GPU-blurred like the window blur (40 px at 100 %), first after 60 ms, then every frame. */
         private const val CAPTURE_SCALE = 0.25f
-        private const val CAPTURE_BLUR_PX = 40f
         private const val CAPTURE_DELAY_MS = 60L
         private const val CAPTURE_INTERVAL_MS = 16L
+        /** Luminance map of what is behind the panels: 1/16 of the display, at most 4 times a second. */
+        private const val LUMA_SCALE = 1f / 16f
+        private const val LUMA_INTERVAL_MS = 250L
+        /** Mean luminance change that redraws the panels' text and icons. */
+        private const val LUMA_CHANGE = 0.012f
+        /** Background luminance where white and black text have equal contrast (WCAG): lighter → dark ink. */
+        private const val INK_EDGE = 0.179f
+        private const val INK_HYSTERESIS = 1.35f
         private val PANEL_BUTTONS = setOf(
             "settings_button", "control_center_menu_button", "search_button",
             "actionPrev", "actionPlayPause", "actionNext", "expand_button_icon",

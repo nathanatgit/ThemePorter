@@ -31,6 +31,15 @@ class IconSegmenterTest {
     }
 
     @Test
+    fun `keeps a large white area enclosed by art on a white plate`() {
+        // QQ: a black ring around a white belly, on a white plate. The belly is art, not a hole.
+        val px = ring(0xFF111111.toInt()) { _, _ -> 0xFFFFFFFF.toInt() }
+        val r = IconSegmenter.segment(px, n, n)!!
+        assertEquals(255, at(r.foreground, 48, 48))
+        assertEquals(0, at(r.foreground, 4, 4))
+    }
+
+    @Test
     fun `handles a two-tone plate`() {
         val px = ring(0xFFFFFFFF.toInt()) { _, y -> if (y < n / 2) 0xFFE53935.toInt() else 0xFF1E88E5.toInt() }
         val r = IconSegmenter.segment(px, n, n)!!

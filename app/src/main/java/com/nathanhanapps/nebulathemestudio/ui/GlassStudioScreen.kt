@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -74,14 +75,27 @@ import dev.nebula.glass.Surface as GlassSurface
 import dev.nebula.glass.ui.InkPicker
 import dev.nebula.glass.ui.L
 import dev.nebula.glass.ui.Palette
+import dev.nebula.glass.ui.PreviewIcon
 import dev.nebula.glass.ui.PreviewStage
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.rememberUpdatedState
 import kotlin.math.roundToInt
 
 private const val SYSTEM_UI_PKG = "com.android.systemui"
 private const val LOCK_EDITOR_CLASS = "com.zte.mifavor.keyguard.personalclock.MyLockScreenSettingsActivity"
 
+/** What the look editor's rows open; the dialogs themselves live in [GlassEditorHost]. */
+class GlassEditorActions(
+    val onHelp: (String, String) -> Unit,
+    val onOpenHex: () -> Unit,
+    val onEyedropper: () -> Unit,
+    val onOpenNubiaLockEditor: () -> Unit,
+    val onRequestReset: () -> Unit,
+)
+
+/** Holds the look editor's dialogs (hex colour, reset, help, eyedropper) around [content]. */
 @Composable
-fun GlassStudioScreen(viewModel: GlassViewModel, iconPreview: android.graphics.Bitmap?, onBack: () -> Unit) {
+fun GlassEditorHost(viewModel: GlassViewModel, content: @Composable (GlassEditorActions) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showHexDialog by rememberSaveable { mutableStateOf(false) }
@@ -91,7 +105,86 @@ fun GlassStudioScreen(viewModel: GlassViewModel, iconPreview: android.graphics.B
     val pickImageForDropper = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let(viewModel::loadImageForPicker)
     }
+    val actions = GlassEditorActions(
+        onHelp = { title, body -> helpDialog = title to body },
+        onOpenHex = { showHexDialog = true },
+        onEyedropper = {
+            val s = viewModel.state.value
+            if (s.wallpaper != null) viewModel.openInkPicker(s.colorChannel)
+            else pickImageForDropper.launch("image/*")
+        },
+        onOpenNubiaLockEditor = {
+            val ok = runCatching {
+                context.startActivity(Intent().setClassName(SYSTEM_UI_PKG, LOCK_EDITOR_CLASS))
+                true
+            }.getOrDefault(false)
+            if (!ok) {
+                Toast.makeText(context, L("Long-press the lock screen to edit it"), Toast.LENGTH_SHORT).show()
+            }
+        },
+        onRequestReset = { showResetConfirm = true },
+    )
 
+    content(actions)
+
+    GlassEditorDialogs(
+        state = state,
+        viewModel = viewModel,
+        showHexDialog = showHexDialog,
+        onHexDone = { showHexDialog = false },
+        showResetConfirm = showResetConfirm,
+        onResetDone = { showResetConfirm = false },
+        helpDialog = helpDialog,
+        onHelpDone = { helpDialog = null },
+    )
+}
+
+/**
+ * One part ([surface]; null = all parts) drawn live on the phone's real screen: current wallpaper, the chosen icon
+ * source's icons in the current style, and the glass in the look being edited.
+ */
+@Composable
+fun PartPreview(viewModel: GlassViewModel, surface: GlassSurface?, icons: List<PreviewIcon>, modifier: Modifier = Modifier) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val latestIcons = rememberUpdatedState(icons)
+    var rendered by remember { mutableStateOf<Any?>(Unit) }
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            PreviewStage(
+                context = ctx,
+                style = { s -> viewModel.previewStyle(s) },
+                shapes = { viewModel.state.value.config.shapes },
+                wallpaper = { viewModel.state.value.wallpaper },
+                nightMode = { viewModel.state.value.editingDark },
+                pick = { s -> viewModel.setScope(s) },
+                icons = { latestIcons.value },
+            ).apply {
+                show(surface)
+                rendered = surface
+            }
+        },
+        update = { stage ->
+            state.previewTick
+            latestIcons.value
+            if (rendered != surface) {
+                stage.show(surface)
+                rendered = surface
+            } else {
+                stage.refresh()
+            }
+        },
+    )
+}
+
+@Composable
+fun GlassStudioScreen(
+    viewModel: GlassViewModel,
+    iconPreview: android.graphics.Bitmap?,
+    previewIcons: List<PreviewIcon>,
+    onBack: () -> Unit,
+) = GlassEditorHost(viewModel) { actions ->
+    val state by viewModel.state.collectAsStateWithLifecycle()
     val part = StudioPart.forScope(state.scope)
     Column(Modifier.fillMaxSize()) {
             StudioTopBar(
@@ -120,66 +213,96 @@ fun GlassStudioScreen(viewModel: GlassViewModel, iconPreview: android.graphics.B
                     iconPreview?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                 }
             } else {
-            // Hardware-accelerated AGSL PreviewStage embedded via AndroidView.
-            val stageHeight = if (state.scope == null) 210.dp else 164.dp
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 8.dp)
-                    .height(stageHeight),
+                // The whole phone screen in portrait (nothing cropped), left; the part's switches and buttons beside it.
+                PartHeader(state, viewModel, actions, previewIcons)
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp),
             ) {
-                var renderedScope by remember { mutableStateOf<Any?>(Unit) }
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        PreviewStage(
-                            context = ctx,
-                            style = { s -> viewModel.previewStyle(s) },
-                            shapes = { viewModel.state.value.config.shapes },
-                            wallpaper = { viewModel.state.value.wallpaper },
-                            nightMode = { viewModel.state.value.editingDark },
-                            pick = { s -> viewModel.setScope(s) },
-                        ).apply {
-                            show(state.scope)
-                            renderedScope = state.scope
-                        }
-                    },
-                    update = { stage ->
-                        if (renderedScope != state.scope) {
-                            stage.show(state.scope)
-                            renderedScope = state.scope
-                        } else {
-                            stage.refresh()
-                        }
-                        state.previewTick
-                    },
-                )
+                glassLookItems(state, viewModel, actions, togglesOutside = state.scope != null && state.scope != GlassSurface.APP_ICONS)
             }
-            }
-
-            OpticsControlsList(
-                state = state,
-                viewModel = viewModel,
-                onHelp = { title, body -> helpDialog = title to body },
-                onOpenHex = { showHexDialog = true },
-                onEyedropper = {
-                    if (state.wallpaper != null) viewModel.openInkPicker(state.colorChannel)
-                    else pickImageForDropper.launch("image/*")
-                },
-                onOpenNubiaLockEditor = {
-                    val ok = runCatching {
-                        context.startActivity(Intent().setClassName(SYSTEM_UI_PKG, LOCK_EDITOR_CLASS))
-                        true
-                    }.getOrDefault(false)
-                    if (!ok) {
-                        Toast.makeText(context, L("Long-press the lock screen to edit it"), Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onRequestReset = { showResetConfirm = true },
-            )
     }
+}
 
+/** Width of a part page's portrait preview; its height follows the phone's own screen ratio. */
+private val PartPreviewWidth = 132.dp
+
+/**
+ * A part page's pinned header: the part drawn on the full portrait phone screen (the phone's real aspect ratio, so
+ * the scene is never cropped around a guessed focus), with the part's switches and on-home-screen buttons beside it.
+ * The column scrolls on its own when it is taller than the preview.
+ */
+@Composable
+private fun PartHeader(state: GlassUiState, viewModel: GlassViewModel, actions: GlassEditorActions, icons: List<PreviewIcon>) {
+    val ctx = LocalContext.current
+    val ratio = remember {
+        val b = ctx.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+        minOf(b.width(), b.height()).toFloat() / maxOf(b.width(), b.height()).coerceAtLeast(1)
+    }
+    val previewHeight = PartPreviewWidth / ratio
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).height(previewHeight),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.width(PartPreviewWidth).fillMaxSize().clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) {
+            PartPreview(viewModel, state.scope, icons, Modifier.fillMaxSize())
+        }
+        Surface(
+            modifier = Modifier.weight(1f).fillMaxSize(),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            PartToggles(
+                state, viewModel, actions,
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
+/** The part's on/off switches, Follow all surfaces, and the buttons that open its editor on the real screen. */
+@Composable
+private fun PartToggles(state: GlassUiState, viewModel: GlassViewModel, actions: GlassEditorActions, modifier: Modifier) {
+    val scope = state.scope ?: return
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        StudioPart.forScope(scope)?.let { part ->
+            Text(L("Show glass on"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            part.surfaces.forEach { s ->
+                GlassSwitchRow(StudioPart.surfaceLabel(s), state.config.isOn(s)) { on -> viewModel.setSurfacesEnabled(listOf(s), on) }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+        GlassSwitchRow(L("Follow all surfaces"), state.followsAll) { on -> viewModel.setFollowAll(on) }
+        when (scope) {
+            GlassSurface.HOME_WIDGET, GlassSurface.FOLDER ->
+                FilledTonalButton(onClick = viewModel::editShapesOnHomeScreen, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    Text(L("Edit on home screen"), maxLines = 2)
+                }
+            GlassSurface.DOCK ->
+                FilledTonalButton(onClick = viewModel::editDockOnHomeScreen, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    Text(L("Edit on home screen"), maxLines = 2)
+                }
+            else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun GlassEditorDialogs(
+    state: GlassUiState,
+    viewModel: GlassViewModel,
+    showHexDialog: Boolean,
+    onHexDone: () -> Unit,
+    showResetConfirm: Boolean,
+    onResetDone: () -> Unit,
+    helpDialog: Pair<String, String>?,
+    onHelpDone: () -> Unit,
+) {
     if (state.showInkPicker && state.wallpaper != null) {
         val bmp = state.wallpaper!!
         Dialog(
@@ -203,64 +326,63 @@ fun GlassStudioScreen(viewModel: GlassViewModel, iconPreview: android.graphics.B
             initialHex = Palette.hex(state.channelColor()),
             onApply = { parsed ->
                 viewModel.applyChannelColor(state.colorChannel, parsed)
-                showHexDialog = false
+                onHexDone()
             },
-            onDismiss = { showHexDialog = false },
+            onDismiss = onHexDone,
         )
     }
 
     if (showResetConfirm) {
         AlertDialog(
-            onDismissRequest = { showResetConfirm = false },
+            onDismissRequest = onResetDone,
             title = { Text(L("Reset the glass look?")) },
             text = { Text(L("Clear style with Blur, Glow, Dim and Optics at 100 %, for the selected Light or Dark preset. Switches and shapes stay as they are.")) },
             confirmButton = {
-                TextButton(onClick = { showResetConfirm = false; viewModel.resetActiveLook() }) {
+                TextButton(onClick = { onResetDone(); viewModel.resetActiveLook() }) {
                     Text(L("Reset"))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showResetConfirm = false }) { Text(L("Cancel")) }
+                TextButton(onClick = onResetDone) { Text(L("Cancel")) }
             },
         )
     }
 
     helpDialog?.let { (title, body) ->
         AlertDialog(
-            onDismissRequest = { helpDialog = null },
+            onDismissRequest = onHelpDone,
             title = { Text(title) },
             text = { Text(body) },
             confirmButton = {
-                TextButton(onClick = { helpDialog = null }) { Text(stringResource(android.R.string.ok)) }
+                TextButton(onClick = onHelpDone) { Text(stringResource(android.R.string.ok)) }
             },
         )
     }
 }
 
-@Composable
-private fun OpticsControlsList(
-    state: GlassUiState,
-    viewModel: GlassViewModel,
-    onHelp: (String, String) -> Unit,
-    onOpenHex: () -> Unit,
-    onEyedropper: () -> Unit,
-    onOpenNubiaLockEditor: () -> Unit,
-    onRequestReset: () -> Unit,
-) {
+/** Spacing for one card of the look editor inside any list. */
+private val CardPad = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+
+/**
+ * The look editor's cards for [GlassUiState.scope] (null = the shared Glass look): part switches and shape, the
+ * part's Dim, colour, blur and light, lens optics. Used by a part's page and inline on the Style tab.
+ */
+fun LazyListScope.glassLookItems(state: GlassUiState, viewModel: GlassViewModel, actions: GlassEditorActions, togglesOutside: Boolean = false) {
+    val onHelp = actions.onHelp
+    val onOpenHex = actions.onOpenHex
+    val onEyedropper = actions.onEyedropper
+    val onOpenNubiaLockEditor = actions.onOpenNubiaLockEditor
+    val onRequestReset = actions.onRequestReset
     val scope = state.scope
     val look = state.activeLook
     val ownLook = scope == null || !state.followsAll
     val shapes = state.config.shapes
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    run {
         if (!state.hooksCanRead) {
             item {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = CardPad.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -274,7 +396,7 @@ private fun OpticsControlsList(
             }
         }
 
-        StudioPart.forScope(scope)?.takeIf { it.surfaces.size > 1 }?.let { part ->
+        StudioPart.forScope(scope)?.takeIf { !togglesOutside && it.surfaces.size > 1 }?.let { part ->
             item {
                 GlassCard(title = L("Show glass on")) {
                     part.surfaces.forEach { s ->
@@ -287,47 +409,72 @@ private fun OpticsControlsList(
         if (scope != null) {
             item {
                 GlassCard(title = "${scopeLabel(scope)} · ${L("Surface settings")}") {
-                    GlassSwitchRow(
+                    if (!togglesOutside) GlassSwitchRow(
                         title = L("Follow all surfaces"),
                         checked = state.followsAll,
                         subtitle = L("Uses the All surfaces look. Switch off to tune this one on its own."),
                     ) { on ->
                         viewModel.setFollowAll(on)
                     }
+                    // This part's own Dim: kept here (not in the shared look) whether the part follows it or not.
+                    if (scope.hasDim) {
+                        IntSliderRow(L("Dim"), look.dim, 0..GlobalStyle.MAX_DIM, "${look.dim}%") { v -> viewModel.setDim(v) }
+                    }
+                    val sep = !togglesOutside || scope.hasDim
                     when (scope) {
                         GlassSurface.APP_ICONS -> {
                             // Corner and size live on the App icons page (IconShape); this card only picks the plate kind.
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (sep) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             GlassSwitchRow(
                                 L("Featherweight icon skin (no refraction)"),
                                 shapes.iconSkinOnly,
                             ) { on -> viewModel.setShapes { copy(iconSkinOnly = on) } }
                         }
                         GlassSurface.HOME_WIDGET -> {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (sep) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (!togglesOutside) androidx.compose.material3.FilledTonalButton(
+                                onClick = viewModel::editShapesOnHomeScreen,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            ) { Text(L("Edit on home screen")) }
                             TrimRow(L("Widget width"), shapes.widgetWidth) { v -> viewModel.setShapes { copy(widgetWidth = v) } }
                             EdgeRow(L("Space above widget"), shapes.widgetTop) { v -> viewModel.setShapes { copy(widgetTop = v) } }
                             EdgeRow(L("Space below widget"), shapes.widgetBottom) { v -> viewModel.setShapes { copy(widgetBottom = v) } }
                             CornerRow(L("Widget corner"), shapes.widgetCorner) { v -> viewModel.setShapes { copy(widgetCorner = v) } }
+                            WidgetInkRow(shapes.widgetInk) { v -> viewModel.setShapes { copy(widgetInk = v) } }
                         }
                         GlassSurface.FOLDER -> {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (sep) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (!togglesOutside) androidx.compose.material3.FilledTonalButton(
+                                onClick = viewModel::editShapesOnHomeScreen,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            ) { Text(L("Edit on home screen")) }
                             TrimRow(L("Folder width"), shapes.folderWidth) { v -> viewModel.setShapes { copy(folderWidth = v) } }
                             TrimRow(L("Folder height"), shapes.folderHeight) { v -> viewModel.setShapes { copy(folderHeight = v) } }
                             CornerRow(L("Folder corner"), shapes.folderCorner) { v -> viewModel.setShapes { copy(folderCorner = v) } }
                         }
                         GlassSurface.CONTROL_CENTER -> {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (sep) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             CornerRow(L("Tile corner"), shapes.tileCorner) { v -> viewModel.setShapes { copy(tileCorner = v) } }
+                            CardGlassRows(
+                                L("Buttons match background"),
+                                L("Buttons blur"), L("Buttons dim"),
+                                shapes.tileBlur, shapes.tileDim,
+                            ) { b, d -> viewModel.setShapes { copy(tileBlur = b, tileDim = d) } }
                         }
                         GlassSurface.NOTIFICATION -> {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (sep) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             CornerRow(L("Card corner"), shapes.cardCorner) { v -> viewModel.setShapes { copy(cardCorner = v) } }
                             CornerRow(L("Heads-up corner"), shapes.headsUpCorner) { v -> viewModel.setShapes { copy(headsUpCorner = v) } }
+                            CardGlassRows(
+                                L("Cards match background"),
+                                L("Cards blur"), L("Cards dim"),
+                                shapes.cardBlur, shapes.cardDim,
+                            ) { b, d -> viewModel.setShapes { copy(cardBlur = b, cardDim = d) } }
                         }
                         GlassSurface.LOCK_WIDGET -> {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (sep) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             CornerRow(L("Notification corner"), shapes.lockCardCorner) { v -> viewModel.setShapes { copy(lockCardCorner = v) } }
+                            run {
                             GlassSwitchRow(L("Widgets and shortcuts at bottom"), state.config.lock.bottomWidgets) { on ->
                                 viewModel.setLock { copy(bottomWidgets = on) }
                             }
@@ -352,10 +499,11 @@ private fun OpticsControlsList(
                                 }
                                 Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            }
                         }
                         GlassSurface.DOCK -> {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            androidx.compose.material3.FilledTonalButton(
+                            if (sep) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (!togglesOutside) androidx.compose.material3.FilledTonalButton(
                                 onClick = viewModel::editDockOnHomeScreen,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             ) { Text(L("Edit on home screen")) }
@@ -396,11 +544,6 @@ private fun OpticsControlsList(
                     }
                     IntSliderRow(L("Glow"), look.glow, 0..GlobalStyle.MAX_GLOW, "${look.glow}%") { v ->
                         viewModel.editLook { copy(glow = v) }
-                    }
-                    if (scope?.hasDim != false) {
-                        IntSliderRow(L("Dim"), look.dim, 0..GlobalStyle.MAX_DIM, "${look.dim}%") { v ->
-                            viewModel.editLook { copy(dim = v) }
-                        }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(L("Glow direction"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
@@ -594,7 +737,7 @@ private fun GlassCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = CardPad.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -662,6 +805,32 @@ private fun IntSliderRow(
     }
 }
 
+/**
+ * Cards / buttons over a panel: the same blur and dim as the panel background (default), or their own, in percent
+ * of the background's.
+ */
+@Composable
+private fun CardGlassRows(
+    matchLabel: String,
+    blurLabel: String,
+    dimLabel: String,
+    blur: Int,
+    dim: Int,
+    onChange: (blur: Int, dim: Int) -> Unit,
+) {
+    val same = blur == Shapes.SAME && dim == Shapes.SAME
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    GlassSwitchRow(matchLabel, same, L("Same blur and dim as the panel behind them")) { on ->
+        if (on) onChange(Shapes.SAME, Shapes.SAME) else onChange(100, 100)
+    }
+    if (!same) {
+        val b = if (blur == Shapes.SAME) 100 else blur
+        val d = if (dim == Shapes.SAME) 100 else dim
+        IntSliderRow(blurLabel, b, 0..Shapes.MAX_CARD_PERCENT, "$b%") { v -> onChange(v, d) }
+        IntSliderRow(dimLabel, d, 0..Shapes.MAX_CARD_PERCENT, "$d%") { v -> onChange(b, v) }
+    }
+}
+
 @Composable
 private fun TrimRow(label: String, value: Int, onChange: (Int) -> Unit) {
     val progress = if (value < 0) 0 else value + 1
@@ -678,6 +847,25 @@ private fun EdgeRow(label: String, value: Int, onChange: (Int) -> Unit) {
     val text = if (value == Shapes.EDGE_DEFAULT) L("Nubia's") else "$value dp"
     IntSliderRow(label, progress, Shapes.MIN_EDGE..(Shapes.MAX_EDGE + 1), text) { p ->
         onChange(if (p > Shapes.MAX_EDGE) Shapes.EDGE_DEFAULT else p)
+    }
+}
+
+/** Home widgets' text and small glyph colour ([Shapes.widgetInk]). */
+@Composable
+private fun WidgetInkRow(value: Int, onChange: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(L("Widget text"), style = MaterialTheme.typography.bodyLarge)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for ((v, label) in listOf(
+                Shapes.INK_AUTO to L("Auto"),
+                Shapes.INK_LABELS to L("Like app labels"),
+                Shapes.INK_WHITE to L("White text"),
+                Shapes.INK_BLACK to L("Black text"),
+            )) FilterChip(selected = value == v, onClick = { onChange(v) }, label = { Text(label, maxLines = 1) })
+        }
     }
 }
 
@@ -759,6 +947,7 @@ private fun scopeLabel(s: GlassSurface?) = when (s) {
     GlassSurface.DOCK -> L("Dock panel")
     GlassSurface.NOTIFICATION -> L("Notifications")
     GlassSurface.CONTROL_CENTER -> L("Control centre")
+    GlassSurface.VOLUME -> L("Volume panel")
     GlassSurface.WIDGET_BOARD -> L("Widget board")
     GlassSurface.LOCK_WIDGET -> L("Lock screen")
     else -> L("All surfaces")

@@ -89,8 +89,11 @@ class BoardBackdrop : IXposedHookLoadPackage {
 
     private fun applyDim() {
         val sc = baseSurface()?.takeIf { it.isValid } ?: return
-        val st = GlassSettings[Surface.WIDGET_BOARD, workspace?.get()?.context]
-        val a = if (st.enabled) Looks.backdropDim(Surface.WIDGET_BOARD, st) * progress else 0f
+        val ctx = workspace?.get()?.context
+        val st = GlassSettings[Surface.WIDGET_BOARD, ctx]
+        val night = ctx != null && (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val a = if (st.enabled) Looks.backdropDim(Surface.WIDGET_BOARD, st, night) * progress else 0f
         val t = SurfaceControl.Transaction()
         try {
             if (dim.set(t, sc, Surface.WIDGET_BOARD, a)) t.apply()

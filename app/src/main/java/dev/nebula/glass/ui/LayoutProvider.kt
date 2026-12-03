@@ -50,6 +50,11 @@ class LayoutProvider : ContentProvider() {
                 val json = extras.getString(dev.nebula.glass.Shapes.KEY_DOCK) ?: return null
                 ({ saveDockNow(dev.nebula.glass.Shapes.fromJson(org.json.JSONObject(json))) })
             }
+            dev.nebula.glass.Shapes.CALL_SAVE_SHAPES -> {
+                if (LAUNCHER !in callers) throw SecurityException("only the launcher may change folder and widget shapes")
+                val json = extras.getString(dev.nebula.glass.Shapes.KEY_SHAPES) ?: return null
+                ({ saveShapesNow(dev.nebula.glass.Shapes.fromJson(org.json.JSONObject(json))) })
+            }
             else -> return null
         }
         val token = Binder.clearCallingIdentity()
@@ -63,8 +68,8 @@ class LayoutProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val ctx = context ?: throw FileNotFoundException()
-        if (Binder.getCallingUid() != Process.myUid() && LAUNCHER !in callers()) {
-            throw SecurityException("only the launcher may read icon sets")
+        if (Binder.getCallingUid() != Process.myUid() && callers().none { it in ICON_READERS }) {
+            throw SecurityException("only the launcher, System UI and Settings may read icon sets")
         }
         if (mode != "r") throw SecurityException("read-only")
         val seg = uri.pathSegments
@@ -86,6 +91,8 @@ class LayoutProvider : ContentProvider() {
     private companion object {
         const val SYSTEMUI = "com.android.systemui"
         const val LAUNCHER = "com.zte.mifavor.launcher"
+        /** Icon sets are drawn by the launcher and, for app lists and notifications, by System UI and Settings. */
+        val ICON_READERS = setOf(LAUNCHER, SYSTEMUI, "com.android.settings")
         val ID = Regex("[A-Za-z0-9_-]{1,64}")
         val FILE = Regex("index\\.json|[0-9]{1,6}(\\.fg)?\\.png")
     }

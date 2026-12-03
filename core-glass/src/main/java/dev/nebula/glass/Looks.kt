@@ -48,9 +48,33 @@ object Looks {
     /** Black dim behind the widget board at 100 %, on the launcher's wallpaper blur. */
     const val BOARD_DIM = 0.15f
 
-    /** [LOCK_DIM] or [BOARD_DIM] under the user's dim setting. */
-    fun backdropDim(s: Surface, st: GlassStyle): Float =
-        ((if (s == Surface.WIDGET_BOARD) BOARD_DIM else LOCK_DIM) * st.dim).coerceIn(0f, 0.9f)
+    /**
+     * Dark mode's board dim at 100 %: Nubia paints the dark board page solid black, which the board glass replaces
+     * with this (darker than light mode, still showing the wallpaper; the board's Dim slider scales it).
+     */
+    const val BOARD_DIM_NIGHT = 0.45f
+
+    /** Volume flyout bars: the groove on light / dark glass, and the glass opacity of the stream-coloured fill. */
+    const val VOLUME_GROOVE_DAY = 0x22000000
+    const val VOLUME_GROOVE_NIGHT = 0x26FFFFFF
+    const val VOLUME_FILL_ALPHA = 0xC8
+
+    /**
+     * The veil over what the volume flyout's glass shows (it has no window dim of its own). A small floating panel
+     * under the control centre's black scrim read as dark in light mode (user report), so light mode frosts it white
+     * instead, by [VOLUME_FROST] of the same Dim; dark mode keeps the control centre's black scrim.
+     */
+    fun volumeVeil(st: GlassStyle, night: Boolean): Int {
+        val d = panelDim(Surface.CONTROL_CENTER, st)
+        return if (dark(night)) android.graphics.Color.argb((d * 255).toInt(), 0, 0, 0)
+        else android.graphics.Color.argb((d * VOLUME_FROST * 255).toInt().coerceIn(0, 255), 255, 255, 255)
+    }
+
+    private const val VOLUME_FROST = 0.6f
+
+    /** [LOCK_DIM] or [BOARD_DIM] / [BOARD_DIM_NIGHT] under the user's dim setting. */
+    fun backdropDim(s: Surface, st: GlassStyle, night: Boolean = false): Float =
+        ((if (s == Surface.WIDGET_BOARD) (if (night) BOARD_DIM_NIGHT else BOARD_DIM) else LOCK_DIM) * st.dim).coerceIn(0f, 0.9f)
 
     /**
      * Body of a card on the lock screen, over the blurred, undimmed wallpaper: pale frost under
@@ -175,8 +199,9 @@ object Looks {
         Surface.POPUP -> if (dark(night)) 0xB82A2A2E.toInt() else 0xB8F7F7F9.toInt()
         Surface.DOCK -> if (dark(night)) 0x26101014 else 0x22FFFFFF
         Surface.HOME_WIDGET -> if (dark(night)) 0x7A1C1C1E else 0x7AF4F5F7
-        Surface.NOTIFICATION -> if (dark(night)) 0x1AFFFFFF else 0x1EFFFFFF
-        Surface.CONTROL_CENTER -> if (dark(night)) 0x20FFFFFF else 0x28FFFFFF
+        // Dark: a dark grey material (iOS dark), not a white lift, so cards sit in Nubia's dark panel.
+        Surface.NOTIFICATION -> if (dark(night)) 0x521C1C1E else 0x1EFFFFFF
+        Surface.CONTROL_CENTER -> if (dark(night)) 0x4826262A else 0x28FFFFFF
         Surface.WIDGET_BOARD -> if (dark(night)) 0x9E1C1C1E.toInt() else 0xA6FAFAFC.toInt()
         else -> if (dark(night)) 0x28101014 else 0x30FFFFFF
     }

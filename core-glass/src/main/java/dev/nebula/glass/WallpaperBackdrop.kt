@@ -232,10 +232,17 @@ class WallpaperBackdrop(
 
     override fun onDraw(canvas: Canvas) {
         val b = bitmap?.takeIf { !it.isRecycled } ?: return
+        if (!mapTo(b, matrix)) return
+        paint.colorFilter = if (which == WallpaperManager.FLAG_LOCK) lockColorFilter else null
+        canvas.drawBitmap(b, matrix, paint)
+        if (which == WallpaperManager.FLAG_LOCK) drawScenes(canvas)
+    }
+
+    /** [m] = how [b] is drawn at this view's size (centre-crop at the page offsets). False before layout. */
+    private fun mapTo(b: Bitmap, m: Matrix): Boolean {
         val w = width.toFloat()
         val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-        paint.colorFilter = if (which == WallpaperManager.FLAG_LOCK) lockColorFilter else null
+        if (w <= 0f || h <= 0f) return false
         val scale = maxOf(w / b.width, h / b.height)
         val sw = b.width * scale
         val sh = b.height * scale
@@ -246,10 +253,35 @@ class WallpaperBackdrop(
             else -> xOffset
         }
         val effY = if (which == WallpaperManager.FLAG_LOCK) 0.5f else yOffset
-        matrix.setScale(scale, scale)
-        matrix.postTranslate(-(sw - w) * effX, -(sh - h) * effY)
-        canvas.drawBitmap(b, matrix, paint)
-        if (which == WallpaperManager.FLAG_LOCK) drawScenes(canvas)
+        m.setScale(scale, scale)
+        m.postTranslate(-(sw - w) * effX, -(sh - h) * effY)
+        return true
+    }
+
+    private val sampleMatrix = Matrix()
+    private val sampleInverse = Matrix()
+    private val samplePt = FloatArray(2)
+
+    /**
+     * Mean relative luminance (linear, 0..1) of the wallpaper as this view draws it, over [r] in its coordinates (the
+     * screen, once laid out to it), from a 6 x 6 grid of samples; null when unknown (no bitmap yet, a hardware bitmap,
+     * or not laid out). For choosing light or dark ink over glass. Main thread.
+     */
+    fun luminance(r: android.graphics.RectF): Float? {
+        val b = bitmap?.takeIf { !it.isRecycled && it.config != Bitmap.Config.HARDWARE } ?: return null
+        if (r.isEmpty || !mapTo(b, sampleMatrix) || !sampleMatrix.invert(sampleInverse)) return null
+        var sum = 0f
+        var n = 0
+        for (iy in 0 until GRID) for (ix in 0 until GRID) {
+            samplePt[0] = r.left + r.width() * (ix + 0.5f) / GRID
+            samplePt[1] = r.top + r.height() * (iy + 0.5f) / GRID
+            sampleInverse.mapPoints(samplePt)
+            val x = samplePt[0].toInt().coerceIn(0, b.width - 1)
+            val y = samplePt[1].toInt().coerceIn(0, b.height - 1)
+            sum += android.graphics.Color.luminance(b.getPixel(x, y) or 0xFF000000.toInt())
+            n++
+        }
+        return if (n == 0) null else sum / n
     }
 
     // ---- Nubia's lock-screen magazine: pictures SystemUI shows over the lock wallpaper ----
@@ -325,6 +357,8 @@ class WallpaperBackdrop(
 
     companion object {
         private const val TAG = "NebulaGlass"
+        /** [luminance] samples a GRID x GRID raster. */
+        private const val GRID = 6
         private const val THUMB_W = 12
         /**
          * Mean per-channel difference (0..255) above which Nubia's crop is another picture. Measured on NX733J:

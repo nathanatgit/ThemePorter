@@ -129,6 +129,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
                         if (hosts.containsKey(v)) v.post { guard { applyTitle(v); style(v) } }
                     }
                 })
+            hookInk()
             Log.i(TAG, "widget glass hooks installed")
         } catch (t: Throwable) {
             Log.e(TAG, "widget hooks failed", t)
@@ -220,6 +221,177 @@ class LauncherWidgets : IXposedHookLoadPackage {
             state.glass?.invalidateSelf()
         }
         styleInner(host, content!!)
+        updateInk(host, state, st)
+    }
+
+    // ---- Text and glyph colour by contrast with the glass behind them ----
+
+    /** Per glass widget: true = light ink reads better on its card, false = dark. Absent = leave the widget's own. */
+    private val inks = WeakHashMap<AppWidgetHostView, Boolean>()
+    private val inkRect = android.graphics.RectF()
+    private val inkAt = IntArray(2)
+
+    /**
+     * The widget's ink, from the blurred wallpaper under its card (screen position) and the card's glass body, with
+     * hysteresis so a card near the edge does not flip on every scroll. Widgets drew their own light text for their own
+     * dark cards; on light glass it was barely readable (user report, Apple Music). Redraws the content on a change.
+     */
+    private fun updateInk(host: AppWidgetHostView, state: Styled, st: dev.nebula.glass.GlassStyle) {
+        // A fixed choice from the Home widgets page wins over the estimate (user: match the app / folder names).
+        titleOf(host)?.invalidate()
+        val fixed = when (tweakOf(host).ink(GlassSettings.config.shapes)) {
+            Shapes.INK_WHITE -> true
+            Shapes.INK_BLACK -> false
+            Shapes.INK_LABELS -> labelColour(host)?.let { android.graphics.Color.luminance(it) > 0.5f }
+            else -> null
+        }
+        if (fixed != null) {
+            if (inks.put(host, fixed) != fixed) contentOf(host)?.let { redrawContent(it) }
+            return
+        }
+        val wp = WallpaperBackdrop.sharedBlurred(host.context)
+        val c = if (state.container.isEmpty) contentOf(host)?.let { Rect(it.left, it.top, it.right, it.bottom) } ?: return
+            else state.container
+        host.getLocationOnScreen(inkAt)
+        inkRect.set(c); inkRect.offset(inkAt[0].toFloat(), inkAt[1].toFloat())
+        var l = wp.luminance(inkRect) ?: return
+        val body = Looks.body(Surface.HOME_WIDGET, st, night(host))
+        val a = android.graphics.Color.alpha(body) / 255f
+        l = a * android.graphics.Color.luminance(body or 0xFF000000.toInt()) + (1f - a) * l
+        val light = when (inks[host]) {
+            true -> l < INK_EDGE * INK_HYSTERESIS
+            false -> l < INK_EDGE / INK_HYSTERESIS
+            null -> l < INK_EDGE
+        }
+        if (inks.put(host, light) != light) contentOf(host)?.let { redrawContent(it) }
+    }
+
+    /** An app or folder name on the workspace, remembered weakly; its current colour is what the launcher gives labels. */
+    private var label: java.lang.ref.WeakReference<TextView>? = null
+
+    private fun labelColour(host: AppWidgetHostView): Int? {
+        label?.get()?.takeIf { it.isAttachedToWindow }?.let { return it.currentTextColor }
+        val found = findLabel(host.rootView) ?: return null
+        label = java.lang.ref.WeakReference(found)
+        return found.currentTextColor
+    }
+
+    private fun findLabel(v: View): TextView? {
+        if (v is TextView && v.javaClass.name.endsWith("BubbleTextView") && v.isShown && !v.text.isNullOrEmpty()) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) findLabel(v.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    private fun dropInk(host: AppWidgetHostView) {
+        if (inks.remove(host) != null) contentOf(host)?.let { redrawContent(it) }
+    }
+
+    private fun redrawContent(v: View) {
+        if (v is TextView || v is ImageView) v.invalidate()
+        if (v is ViewGroup) for (i in 0 until v.childCount) redrawContent(v.getChildAt(i))
+    }
+
+    private val inkHostCache = WeakHashMap<View, AppWidgetHostView>()
+
+    /** The glass widget [v] is drawn in, with an ink chosen; null otherwise (titles below the card included). */
+    private fun inkHost(v: View): AppWidgetHostView? {
+        val h = inkHostCache[v] ?: topHost(v)?.also { if (v.isAttachedToWindow) inkHostCache[v] = it } ?: return null
+        if (!inks.containsKey(h) || isTitle(v)) return null
+        return h
+    }
+
+    /**
+     * A widget's title (Nubia's or one switched on in Widget settings) sits on the wallpaper below the card, beside the
+     * app and folder names: Auto and "Like app labels" draw it in the names' colour and shadow, White / Black force
+     * that colour. Titles switched on by hand drew in white with a shadow whatever the wallpaper (user report).
+     * Applies whether or not the widget has glass; the colour field and shadow are put back after the draw.
+     */
+    private fun titleInk(tv: TextView, p: XC_MethodHook.MethodHookParam) {
+        if (!GlassSettings[Surface.HOME_WIDGET, night(tv)].enabled) return
+        val h = topHost(tv) ?: return
+        val labelView = label?.get()?.takeIf { it.isAttachedToWindow } ?: findLabel(tv.rootView)?.also { label = java.lang.ref.WeakReference(it) }
+        val colour = when (tweakOf(h).ink(GlassSettings.config.shapes)) {
+            Shapes.INK_WHITE -> android.graphics.Color.WHITE
+            Shapes.INK_BLACK -> DARK_INK
+            else -> labelView?.currentTextColor ?: return
+        }
+        val cur = XposedHelpers.getIntField(tv, "mCurTextColor")
+        if (android.graphics.Color.alpha(cur) == 0) return
+        p.setObjectExtra("ink", cur)
+        XposedHelpers.setIntField(tv, "mCurTextColor", (cur and 0xFF000000.toInt()) or (colour and 0xFFFFFF))
+        // The names' shadow (none on a light wallpaper); for a forced colour, a soft shadow only under white text.
+        p.setObjectExtra("shadow", true)
+        val paint = tv.paint
+        when {
+            labelView != null && colour == labelView.currentTextColor ->
+                paint.setShadowLayer(labelView.shadowRadius, labelView.shadowDx, labelView.shadowDy, labelView.shadowColor)
+            colour == android.graphics.Color.WHITE -> paint.setShadowLayer(4f, 0f, 1f, 0x66000000)
+            else -> paint.clearShadowLayer()
+        }
+    }
+
+    private fun neutral(c: Int): Boolean {
+        val hsv = FloatArray(3).also { android.graphics.Color.colorToHSV(c, it) }
+        return hsv[1] < NEUTRAL_SAT || hsv[2] < 0.15f
+    }
+
+    private val whiteInk = android.graphics.Paint().apply {
+        colorFilter = android.graphics.PorterDuffColorFilter(android.graphics.Color.WHITE, android.graphics.PorterDuff.Mode.SRC_IN)
+    }
+    private val darkInk = android.graphics.Paint().apply {
+        colorFilter = android.graphics.PorterDuffColorFilter(DARK_INK, android.graphics.PorterDuff.Mode.SRC_IN)
+    }
+
+    /** Neutral text in a glass widget: white or near-black at draw time (its own colour field is restored after). */
+    private fun hookInk() {
+        XposedHelpers.findAndHookMethod(TextView::class.java, "onDraw", android.graphics.Canvas::class.java, object : XC_MethodHook() {
+            override fun beforeHookedMethod(p: MethodHookParam) {
+                try {
+                    val tv = p.thisObject as TextView
+                    if (isTitle(tv)) { titleInk(tv, p); return }
+                    val h = inkHost(tv) ?: return
+                    val light = inks[h] ?: return
+                    val cur = XposedHelpers.getIntField(tv, "mCurTextColor")
+                    if (android.graphics.Color.alpha(cur) == 0 || !neutral(cur)) return
+                    val isLight = android.graphics.Color.luminance(cur or 0xFF000000.toInt()) > 0.4f
+                    if (isLight == light) return
+                    p.setObjectExtra("ink", cur)
+                    XposedHelpers.setIntField(tv, "mCurTextColor", (cur and 0xFF000000.toInt()) or ((if (light) android.graphics.Color.WHITE else DARK_INK) and 0xFFFFFF))
+                } catch (_: Throwable) {}
+            }
+            override fun afterHookedMethod(p: MethodHookParam) {
+                try {
+                    val tv = p.thisObject as TextView
+                    (p.getObjectExtra("ink") as? Int)?.let { XposedHelpers.setIntField(tv, "mCurTextColor", it) }
+                    // The title's own shadow back on its paint.
+                    if (p.getObjectExtra("shadow") != null) tv.paint.setShadowLayer(tv.shadowRadius, tv.shadowDx, tv.shadowDy, tv.shadowColor)
+                } catch (_: Throwable) {}
+            }
+        })
+        // Small glyph images (play / skip / app marks): vector art or a neutral tint, recoloured as a whole through a
+        // layer. Pictures (album art, bitmaps) and hidden card images are left alone.
+        XposedHelpers.findAndHookMethod(ImageView::class.java, "onDraw", android.graphics.Canvas::class.java, object : XC_MethodHook() {
+            override fun beforeHookedMethod(p: MethodHookParam) {
+                try {
+                    val iv = p.thisObject as ImageView
+                    val h = inkHost(iv) ?: return
+                    val light = inks[h] ?: return
+                    if (iv.imageAlpha == 0) return
+                    val d = iv.drawable ?: return
+                    val dp = iv.resources.displayMetrics.density
+                    if (iv.width > GLYPH_MAX_DP * dp || iv.height > GLYPH_MAX_DP * dp) return
+                    val tint = iv.imageTintList?.defaultColor
+                    val glyph = if (tint != null) neutral(tint) else d is android.graphics.drawable.VectorDrawable
+                    if (!glyph) return
+                    val c = p.args[0] as android.graphics.Canvas
+                    p.setObjectExtra("layer", c.saveLayer(0f, 0f, iv.width.toFloat(), iv.height.toFloat(), if (light) whiteInk else darkInk))
+                } catch (_: Throwable) {}
+            }
+            override fun afterHookedMethod(p: MethodHookParam) {
+                val n = p.getObjectExtra("layer") as? Int ?: return
+                (p.args[0] as android.graphics.Canvas).restoreToCount(n)
+            }
+        })
     }
 
     /**
@@ -286,14 +458,23 @@ class LauncherWidgets : IXposedHookLoadPackage {
         val dp = v.resources.displayMetrics.density
         skinRect.set(d.bounds)
         if (skinRect.isEmpty) return false
+        val flush = insetFromCard(v, host, skinRect, dp)
         val inner = tweakOf(host).innerCorner
+        // A panel shaped to fit the card (mixed corners) becomes its own shape: keep it off its neighbours too.
+        val mixed = inner < 0 && fill is GradientDrawable && fill.cornerRadii?.let { r -> r.size == 8 && r.any { it != r[0] } } == true
+        if (mixed) {
+            val g = INNER_SIDE_GAP_DP * dp
+            if (flush and FLUSH_L == 0) skinRect.left += g
+            if (flush and FLUSH_R == 0) skinRect.right -= g
+        }
+        if (skinRect.width() < 8 * dp || skinRect.height() < 8 * dp) return false
         val half = minOf(skinRect.width(), skinRect.height()) / 2f
         val r = when {
             // The widget settings dialog's inner corner overrides every element's own shape.
             inner >= Shapes.PILL -> GlassSkin.uniform(half)
             inner >= 0 -> GlassSkin.uniform(minOf(inner * dp, half))
             fill is GradientDrawable && fill.shape == GradientDrawable.OVAL -> GlassSkin.uniform(half)
-            fill is GradientDrawable -> fill.cornerRadii?.takeIf { it.size == 8 } ?: GlassSkin.uniform(fill.cornerRadius)
+            fill is GradientDrawable -> evenCorners(fill.cornerRadii?.takeIf { it.size == 8 } ?: GlassSkin.uniform(fill.cornerRadius), half, dp)
             else -> GlassSkin.uniform(outlineRadius(v) ?: (10 * dp))
         }
         val base = if (Looks.dark(night(v))) 0x38FFFFFF else 0x73FFFFFF
@@ -301,6 +482,42 @@ class LauncherWidgets : IXposedHookLoadPackage {
         val tint = Looks.body(Surface.HOME_WIDGET, st, night(v), base, INNER_TINT_ALPHA)
         skin.draw(c, skinRect, r, tint, 0.6f * st.glow, dp, st)
         return true
+    }
+
+    /**
+     * Some widgets (Glance ones such as Apple Music) shape inner panels to fit the card: one corner rounded to the
+     * card's, the rest square. As glass that reads as an odd slab, so mixed corners become even: a pill for a bar
+     * at least twice as long as it is high, else every corner at the largest one (at least [EVEN_CORNER_DP]).
+     */
+    private fun evenCorners(radii: FloatArray, half: Float, dp: Float): FloatArray {
+        if (radii.all { it == radii[0] }) return radii
+        val long = maxOf(skinRect.width(), skinRect.height())
+        if (long >= 4 * half) return GlassSkin.uniform(half)
+        return GlassSkin.uniform(minOf(maxOf(radii.max(), EVEN_CORNER_DP * dp), half))
+    }
+
+    /**
+     * An inner element flush with the card's edge is pulled in by [INNER_GAP_DP] on that side, so it floats as its own
+     * shape inside the card instead of merging with the card's rim. [r] is in the element's own coordinates.
+     */
+    private fun insetFromCard(v: View, host: AppWidgetHostView, r: android.graphics.RectF, dp: Float): Int {
+        val state = hosts[host] ?: return 0
+        val card = if (state.container.isEmpty) contentOf(host)?.let { Rect(it.left, it.top, it.right, it.bottom) } ?: return 0
+            else state.container
+        val a = IntArray(2).also { v.getLocationInWindow(it) }
+        val b = IntArray(2).also { host.getLocationInWindow(it) }
+        val ox = (a[0] - b[0]).toFloat()
+        val oy = (a[1] - b[1]).toFloat()
+        val near = 2 * dp
+        val gap = INNER_GAP_DP * dp
+        // The card glass can be narrower than the widget's own layout (set widths), so clamp to it, not just shift.
+        val cl = card.left - ox; val ct = card.top - oy; val cr = card.right - ox; val cb = card.bottom - oy
+        var flush = 0
+        if (r.left - cl < near) { r.left = maxOf(r.left, cl) + gap; flush = flush or FLUSH_L }
+        if (r.top - ct < near) r.top = maxOf(r.top, ct) + gap
+        if (cr - r.right < near) { r.right = minOf(r.right, cr) - gap; flush = flush or FLUSH_R }
+        if (cb - r.bottom < near) r.bottom = minOf(r.bottom, cb) - gap
+        return flush
     }
 
     /** A saturated opaque fill is a deliberate mark (today, an accent button): keep it. */
@@ -327,6 +544,25 @@ class LauncherWidgets : IXposedHookLoadPackage {
         val tw = tweakOf(host)
         return sh.widgetWidth >= 0 || sh.widgetTop != Shapes.EDGE_DEFAULT || sh.widgetBottom != Shapes.EDGE_DEFAULT || tw.width >= 0 ||
             tw.top != Shapes.EDGE_DEFAULT || tw.bottom != Shapes.EDGE_DEFAULT
+    }
+
+    /** Every glass widget container on screen now, for [ShapeEditor]. Main thread. */
+    internal fun items(): List<ShapeEditor.Item> {
+        val out = ArrayList<ShapeEditor.Item>()
+        val loc = IntArray(2)
+        val visible = Rect()
+        for ((host, state) in hosts) {
+            if (state.glass == null || state.container.isEmpty) continue
+            if (!host.isAttachedToWindow || !host.isShown || !host.getGlobalVisibleRect(visible)) continue
+            host.getLocationOnScreen(loc)
+            val dp = host.resources.displayMetrics.density
+            // The band [arrange] keeps for a title once the edges are set.
+            val band = if (titleOf(host)?.visibility == View.VISIBLE) Shapes.LABEL_BAND * dp else 0f
+            val r = android.graphics.RectF(state.container).apply { offset(loc[0].toFloat(), loc[1].toFloat()) }
+            out += ShapeEditor.Item(ShapeEditor.Kind.WIDGET, r, loc[0].toFloat(), loc[1].toFloat(), host.width.toFloat(),
+                host.height - band, state.corner)
+        }
+        return out
     }
 
     fun tweakOf(host: AppWidgetHostView): WidgetTweak = GlassSettings.config.widgets[host.appWidgetId] ?: WidgetTweak()
@@ -637,6 +873,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
     }
 
     private fun restore(host: AppWidgetHostView, state: Styled) {
+        dropInk(host)
         if (state.glass == null && state.hiddenBackgrounds.isEmpty() && state.hiddenImages.isEmpty() &&
             state.hiddenCards.isEmpty() && state.hiddenViews.isEmpty()) return
         for ((v, d) in state.hiddenBackgrounds) if (v.background == null) v.background = d
@@ -809,6 +1046,22 @@ class LauncherWidgets : IXposedHookLoadPackage {
     companion object {
         /** The colour's opacity on an inner element at full intensity. */
         private const val INNER_TINT_ALPHA = 0x6B
+        /** WCAG crossover between white and black text (relative luminance), and the band either side kept. */
+        private const val INK_EDGE = 0.179f
+        private const val INK_HYSTERESIS = 1.25f
+        private const val DARK_INK = 0xFF1C1C1E.toInt()
+        /** Below this HSV saturation a text / tint colour is neutral (follows the ink); coloured ones keep theirs. */
+        private const val NEUTRAL_SAT = 0.25f
+        /** Images larger than this are pictures, not glyphs. */
+        private const val GLYPH_MAX_DP = 72f
+        /** Smallest corner for an inner element whose own corners were mixed. */
+        private const val EVEN_CORNER_DP = 12f
+        /** Gap between an inner element and the card edge it was flush with. */
+        private const val INNER_GAP_DP = 10f
+        /** Gap a mixed-corner panel keeps from neighbours on its sides away from the card edge. */
+        private const val INNER_SIDE_GAP_DP = 6f
+        private const val FLUSH_L = 1
+        private const val FLUSH_R = 2
         private const val TAG = "NebulaGlass"
         private const val LAUNCHER = "com.zte.mifavor.launcher"
         private const val TITLE_ID = "launcher_widget_title_text_view_mfvclr"

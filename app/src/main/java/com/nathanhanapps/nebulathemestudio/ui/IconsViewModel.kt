@@ -50,6 +50,10 @@ data class IconsUiState(
     val style: IconStyle = IconStyle(),
     /** Home-screen mock with real installed apps in the current style. */
     val preview: Bitmap? = null,
+    /** The same mock in portrait (3 columns), for the Style tab's gallery. */
+    val portrait: Bitmap? = null,
+    /** Installed apps' icons in the current style, for the glass previews' folders, dock and cards. */
+    val styledIcons: List<dev.nebula.glass.ui.PreviewIcon> = emptyList(),
     /** One sample icon in each appearance, for the appearance picker (Default, Dark, Clear, Tinted). */
     val tiles: List<Bitmap?> = listOf(null, null, null, null),
     val night: Boolean = false,
@@ -248,26 +252,29 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
                 fun prep(s: Sample): IconComposer.Prepared? {
                     val entry = index?.let { it.optString("c:${s.cn.packageName}/${s.cn.className}").ifEmpty { it.optString("p:${s.cn.packageName}") } }
                         ?.takeIf { it.isNotEmpty() }
-                    val key = if (entry != null) "${s.cn}|${st.source!!.id}|${st.forceSeparate}" else "${s.cn}|own"
+                    val key = if (entry != null) "${s.cn}|${st.source!!.id}|${st.forceSeparate}" else "${s.cn}|own|${st.forceSeparate}"
                     return prepared[key] ?: runCatching {
                         val full = entry?.let { BitmapFactory.decodeFile(File(File(setsDir(), st.source!!.id), "${it.substringBefore('|')}.png").path) } ?: s.raw
                         val fg = if (entry == null) s.fg else entry.takeIf { it.endsWith("|fg") }?.let {
                             BitmapFactory.decodeFile(File(File(setsDir(), st.source!!.id), "${it.substringBefore('|')}.fg.png").path)
                         }
-                        IconComposer.prepare(full, fg, ICON_PX, force = entry != null && st.forceSeparate)
+                        IconComposer.prepare(full, fg, ICON_PX, force = st.forceSeparate)
                     }.getOrNull()?.also { prepared[key] = it }
                 }
                 val preps = samples.map { it to prep(it) }
                 val render = st.render(night)
-                val preview = mock(preps.map { (s, p) -> Triple(s.label, p?.let { renderIcon(it, render, st) } ?: s.raw, p) }, st, night)
+                val icons = preps.map { (s, p) -> Triple(s.label, p?.let { renderIcon(it, render, st) } ?: s.raw, p) }
+                val preview = mock(icons, st, night)
+                val portrait = mock(icons, st, night, w = 540, h = 960, columns = 3, icon = 120f, top = 150f, rowStep = 210f, label = 24f)
                 val tiles = (0 until 4).map { i ->
                     val p = preps.firstOrNull()?.second ?: return@map null
                     val t = st.copy(appearance = IconAppearance.values()[i])
                     tile(renderIcon(p, t.render(night), t), t.render(night), night)
                 }
-                preview to tiles
+                Triple(preview, portrait, tiles) to icons.map { dev.nebula.glass.ui.PreviewIcon(it.first, it.second) }
             }
-            mutable.update { it.copy(preview = out.first, tiles = out.second) }
+            val (views, styled) = out
+            mutable.update { it.copy(preview = views.first, portrait = views.second, tiles = views.third, styledIcons = styled) }
         }
     }
 
@@ -296,10 +303,11 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val skin = GlassSkin()
 
-    /** 4 x 2 home-screen grid over the wallpaper (or a soft gradient when it cannot be read). */
-    private fun mock(icons: List<Triple<String, Bitmap, IconComposer.Prepared?>>, st: IconStyle, night: Boolean): Bitmap {
-        val w = 1080
-        val h = 600
+    /** Home-screen grid (4 x 2 by default) over the wallpaper (or a soft gradient when it cannot be read). */
+    private fun mock(
+        icons: List<Triple<String, Bitmap, IconComposer.Prepared?>>, st: IconStyle, night: Boolean,
+        w: Int = 1080, h: Int = 600, columns: Int = 4, icon: Float = 176f, top: Float = 56f, rowStep: Float = 272f, label: Float = 30f,
+    ): Bitmap {
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val wp = wallpaper
@@ -313,9 +321,8 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
                 shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), 0xFF5B7CFA.toInt(), 0xFFA78BFA.toInt(), Shader.TileMode.CLAMP)
             })
         }
-        val icon = 176f
-        val cellW = w / 4f
-        labelPaint.textSize = 30f
+        val cellW = w / columns.toFloat()
+        labelPaint.textSize = label
         // Clear: the launcher puts a Liquid Glass plate behind each icon, in the App icons glass look (blur, frost,
         // tint, light). Same here, so the glass page's sliders show up in this preview too.
         val clear = st.appearance == IconAppearance.CLEAR
@@ -323,13 +330,13 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
         val look = store.config.style(Surface.APP_ICONS, plateNight)
         val blurred = if (clear) blurredCopy(out, PLATE_BLUR_PX * look.blur / 100f) else null
         for ((i, t) in icons.take(8).withIndex()) {
-            val cx = cellW * (i % 4) + cellW / 2
-            val top = 56f + (i / 4) * 272f
-            val box = RectF(cx - icon / 2, top, cx + icon / 2, top + icon)
+            val cx = cellW * (i % columns) + cellW / 2
+            val y = top + (i / columns) * rowStep
+            val box = RectF(cx - icon / 2, y, cx + icon / 2, y + icon)
             if (blurred != null) drawPlate(c, box, blurred, st, look, plateNight)
             if (st.isActive) outline(c, box, st, store.config.style(Surface.APP_ICONS, st.tone.dark(night)))
             c.drawBitmap(t.second, null, box, bmpPaint)
-            c.drawText(t.first.take(10), cx, box.bottom + 44f, labelPaint)
+            c.drawText(t.first.take(10), cx, box.bottom + label * 1.45f, labelPaint)
         }
         return out
     }

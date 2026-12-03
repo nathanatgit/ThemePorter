@@ -38,7 +38,7 @@ class SettingsStore(private val ctx: Context) {
 
     fun setOn(surfaces: List<Surface>, on: Boolean) = commit(config.copy(on = config.on + surfaces.associateWith { on }))
 
-    fun resetGlobal(night: Boolean) = commit(config.withPreset(night, ThemePreset(GlobalStyle.ios(night))))
+    fun resetGlobal(night: Boolean) = commit(config.withPreset(night, ThemePreset.ios(night)))
 
     /** Copy one theme preset's parameters into the other (e.g. start Dark from Light). */
     fun copyPreset(fromNight: Boolean, toNight: Boolean) =
@@ -64,6 +64,12 @@ class SettingsStore(private val ctx: Context) {
         val next = if (scope == null) p.copy(global = g)
         else p.copy(own = p.own + (scope to g), follow = p.follow - scope)
         commit(config.withPreset(night, next))
+    }
+
+    /** A dimming part's own Dim in [night] mode; kept whether the part follows the shared look or not. */
+    fun setDim(s: Surface, night: Boolean, dim: Int) {
+        val p = config.preset(night)
+        commit(config.withPreset(night, p.copy(dims = p.dims + (s.lookKey to dim.coerceIn(0, GlobalStyle.MAX_DIM)))))
     }
 
     /** Follow the shared look, or stop, in [night] mode. */
@@ -99,6 +105,17 @@ class SettingsStore(private val ctx: Context) {
         config = config.copy(shapes = config.shapes.copy(
             dockWidth = edited.dockWidth, dockPad = edited.dockPad,
             dockOffsetX = edited.dockOffsetX, dockOffsetY = edited.dockOffsetY, dockCorner = edited.dockCorner,
+        ))
+        persistAndBroadcast()
+        for (l in listeners) main.post { l(config) }
+    }
+
+    /** From the launcher's shape editor ([LayoutProvider]): only the folder and widget container fields are taken. */
+    fun saveShapesNow(edited: Shapes) {
+        config = config.copy(shapes = config.shapes.copy(
+            folderCorner = edited.folderCorner, folderWidth = edited.folderWidth, folderHeight = edited.folderHeight,
+            widgetWidth = edited.widgetWidth, widgetTop = edited.widgetTop, widgetBottom = edited.widgetBottom,
+            widgetCorner = edited.widgetCorner,
         ))
         persistAndBroadcast()
         for (l in listeners) main.post { l(config) }

@@ -1,3 +1,5 @@
+they are fixed and should only be store as a record
+
 1. the add button show random app icon sometimes and is big:"C:\Users\Han\Downloads\Screenshot_20261201_220240.jpg"
 2. for widget height control i prefer to sperate total height silder to top margin and below margin slider to control actual spaces. so that widget can align with folders."C:\Users\Han\Downloads\Screenshot_20261201_215438.jpg"
 3. the dock panel also need a visual tweak since when i toggle medium or big in launcher icon setting(not the nebulastudio), the panel is misaligned not centered. so either you change the auto algoritm of panel alignment or allow user to visually tweak position and width/height of docks."C:\Users\Han\Downloads\Screenshot_20261201_215438.jpg"
@@ -20,4 +22,3 @@
     "C:\Users\Han\Downloads\IMG_6135.PNG"
     "C:\Users\Han\Downloads\IMG_6137-light.PNG"
     "C:\Users\Han\Downloads\IMG_6138.PNG"
-13.

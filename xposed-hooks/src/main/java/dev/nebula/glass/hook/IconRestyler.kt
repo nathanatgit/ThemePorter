@@ -101,6 +101,28 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
     fun runInBackground(block: () -> Unit) = exec.execute(block)
 
     /**
+     * Renders on the restyler's own thread and waits up to [timeoutMs] for it, for callers that must return a
+     * drawable now (other apps' icon lookups). Null when the icon stays as it is or the render is not done in time;
+     * a late render still lands in [whenLate]. Any thread but the restyler's.
+     */
+    fun renderBlocking(cn: ComponentName, original: Bitmap, style: IconStyle, render: IconRender, timeoutMs: Long,
+                       whenLate: (Bitmap?) -> Unit): Bitmap? {
+        val f = java.util.concurrent.FutureTask {
+            try { compute(cn, original, style, render) } catch (t: Throwable) { Log.e(TAG, "restyle $cn", t); null }
+        }
+        exec.execute(f)
+        return try {
+            f.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: java.util.concurrent.TimeoutException) {
+            exec.execute { whenLate(try { f.get() } catch (_: Throwable) { null }) }
+            null
+        } catch (_: Throwable) { null }
+    }
+
+    /** The glyph ring's part of a render key (strength and thickness of the App icons look). */
+    fun haloKeyOf(style: IconStyle, night: Boolean) = haloKey(style, night)
+
+    /**
      * The style or source changed: rendered bitmaps are dropped (each icon keeps showing its last one until the new
      * one is ready), queued renders for the old style are skipped, and analysis of unchanged pixels is kept.
      */
@@ -117,9 +139,11 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
         val entry = src?.first?.lookup(cn)
         if (entry == null && render == IconRender.DEFAULT && style.shape.isDefault) return null
         val size = original.width.coerceIn(48, 256)
-        val force = entry != null && style.forceSeparate
+        // Flat art is separated from its plate for source and stock icons alike (stock adaptive icons often carry
+        // their whole art, plate included, in the foreground layer).
+        val force = style.forceSeparate
         val pkey = if (entry != null) "${cn.flattenToShortString()}|src:${src.second.id}:${src.second.version}|$size|$force"
-            else "${cn.flattenToShortString()}|own:${System.identityHashCode(original)}|$size"
+            else "${cn.flattenToShortString()}|own:${System.identityHashCode(original)}|$size|$force"
         val p = prepared.get(pkey) ?: run {
             val own = original.copy(Bitmap.Config.ARGB_8888, false) ?: return null
             // The launcher pads its bitmaps; remember where the icon really is (Clear plates, source placement).
@@ -153,12 +177,34 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
             val k = size / own.width.toFloat()
             IconComposer.prepare(full, fg, size, RectF(box.left * k, box.top * k, box.right * k, box.bottom * k), force).also {
                 prepared.put(pkey, it)
+                dump(cn, own, full, fg, it)
             }
         }
         val (halo, haloDp) = style.glyphHalo(GlassSettings[dev.nebula.glass.Surface.APP_ICONS, darkPlate(render)])
         // Bitmap px per dp: the launcher draws these bitmaps about 60 dp wide, padding included.
         return IconComposer.render(p, render, style.tint, style.shape, style.glyphTint, halo, haloDp * size / 60f, style.tintIntensity)
     }
+
+    /**
+     * Debug (`setprop debug.nebula.icondump 1`): writes the launcher bitmap, the analysed full icon and its foreground
+     * layer to the launcher's cache (`nebula_icons/<package>_*.png`) and logs the split decision, for tuning the
+     * Dark / separation maths on real icons offline.
+     */
+    private fun dump(cn: ComponentName, own: Bitmap, full: Bitmap, fg: Bitmap?, p: IconComposer.Prepared) {
+        try {
+            if (sysProp("debug.nebula.icondump") != "1") return
+            val g = p.glyph
+            Log.i(TAG, "icondump ${cn.packageName} kind=${g.kind} plate=${Integer.toHexString(g.plateTop)}/${Integer.toHexString(g.plateBottom)} " +
+                "lum=${"%.2f".format(g.luminance)} sat=${"%.2f".format(g.saturation)} adaptive=${fg != null} size=${p.size} frame=${p.frame}")
+            val dir = java.io.File(ctx.cacheDir, "nebula_icons").apply { mkdirs() }
+            fun save(b: Bitmap, n: String) = java.io.FileOutputStream(java.io.File(dir, "${cn.packageName}_$n.png")).use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            save(own, "own"); save(full, "full"); fg?.let { save(it, "fg") }
+        } catch (t: Throwable) { Log.w(TAG, "icondump", t) }
+    }
+
+    private fun sysProp(k: String): String? = try {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, k) as? String
+    } catch (_: Throwable) { null }
 
     /** Votes for where the icon sits in the launcher's bitmaps, per bitmap width, bucketed to [BOX_BUCKET] px. */
     private val boxVotes = HashMap<String, Int>()

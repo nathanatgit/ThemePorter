@@ -54,6 +54,8 @@ data class StudioPart(
                 listOf(GlassSurface.NOTIFICATION), GlassSurface.NOTIFICATION),
             StudioPart(L("Control centre"), L("Quick setting tiles"), R.drawable.ic_tune, 0xFF8E8E93,
                 listOf(GlassSurface.CONTROL_CENTER), GlassSurface.CONTROL_CENTER),
+            StudioPart(L("Volume panel"), L("Volume flyout, music button and app volumes"), R.drawable.ic_volume, 0xFF0A84FF,
+                listOf(GlassSurface.VOLUME), GlassSurface.VOLUME),
             StudioPart(L("Lock screen"), L("Clock, widgets, shortcuts and notifications"), R.drawable.ic_lock, 0xFF5E5CE6,
                 listOf(GlassSurface.LOCK_CLOCK, GlassSurface.LOCK_WIDGET, GlassSurface.LOCK_SHORTCUT, GlassSurface.LOCK_CARD), GlassSurface.LOCK_WIDGET),
             StudioPart(L("Home widgets"), L("App widgets and the clock widget"), R.drawable.ic_widgets, 0xFF0A84FF,

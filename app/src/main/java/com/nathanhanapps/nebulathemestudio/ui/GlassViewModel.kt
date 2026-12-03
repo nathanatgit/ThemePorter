@@ -198,6 +198,14 @@ class GlassViewModel(application: Application) : AndroidViewModel(application) {
         syncFromStore()
     }
 
+    /** The open part's own Dim (notification centre, control centre, lock screen, widget board). */
+    fun setDim(dim: Int) {
+        val cur = mutableState.value
+        val s = cur.scope ?: return
+        store.setDim(s, cur.editingDark, dim)
+        syncFromStore()
+    }
+
     fun setShapes(transform: Shapes.() -> Shapes) {
         store.setShapes(store.shapes.transform())
         syncFromStore()
@@ -206,6 +214,12 @@ class GlassViewModel(application: Application) : AndroidViewModel(application) {
     /** Opens the launcher's dock editor over the home screen (drag the panel and its handles). */
     fun editDockOnHomeScreen() {
         app.sendBroadcast(Intent(GlassSettings.ACTION_EDIT_DOCK).setPackage("com.zte.mifavor.launcher").addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+        app.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Opens the launcher's folder / widget shape editor over the home screen (tap a tile, drag its handles). */
+    fun editShapesOnHomeScreen() {
+        app.sendBroadcast(Intent(GlassSettings.ACTION_EDIT_SHAPES).setPackage("com.zte.mifavor.launcher").addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
         app.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 

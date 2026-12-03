@@ -55,6 +55,11 @@ fun StudioApp(glassViewModel: GlassViewModel, iconsViewModel: IconsViewModel) {
 
     fun back() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
+        // The Style tab edits the shared look; a part's page edits that part.
+        when (val top = stack.last()) {
+            is Page.Glass -> glassViewModel.setScope(top.scope)
+            else -> glassViewModel.setScope(null)
+        }
     }
 
     BackHandler(enabled = stack.size > 1) { back() }
@@ -112,9 +117,8 @@ fun StudioApp(glassViewModel: GlassViewModel, iconsViewModel: IconsViewModel) {
                         onTab = { tab = it },
                         glass = glass,
                         icons = icons,
+                        glassViewModel = glassViewModel,
                         onOpenIcons = { open(Page.Icons) },
-                        onEditOnHome = iconsViewModel::editOnHomeScreen,
-                        onOpenGlass = { open(Page.Glass(null)) },
                         onOpenPart = { part -> open(Page.Glass(part.scope)) },
                         onTogglePart = { part, on -> glassViewModel.setSurfacesEnabled(part.surfaces, on) },
                         onRestart = glassViewModel::restartScopedPackages,
@@ -128,7 +132,7 @@ fun StudioApp(glassViewModel: GlassViewModel, iconsViewModel: IconsViewModel) {
                         onBack = ::back,
                         onOpenPlateLook = { open(Page.Glass(GlassSurface.APP_ICONS)) },
                     )
-                    is Page.Glass -> GlassStudioScreen(viewModel = glassViewModel, iconPreview = icons.preview, onBack = ::back)
+                    is Page.Glass -> GlassStudioScreen(viewModel = glassViewModel, iconPreview = icons.preview, previewIcons = icons.styledIcons, onBack = ::back)
                 }
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())

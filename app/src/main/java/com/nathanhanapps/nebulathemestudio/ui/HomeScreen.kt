@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.nathanhanapps.nebulathemestudio.ui
 
 import androidx.compose.foundation.Image
@@ -18,6 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -53,9 +60,8 @@ fun HomeScreen(
     onTab: (HubTab) -> Unit,
     glass: GlassUiState,
     icons: IconsUiState,
+    glassViewModel: GlassViewModel,
     onOpenIcons: () -> Unit,
-    onEditOnHome: () -> Unit,
-    onOpenGlass: () -> Unit,
     onOpenPart: (StudioPart) -> Unit,
     onTogglePart: (StudioPart, Boolean) -> Unit,
     onRestart: () -> Unit,
@@ -65,7 +71,7 @@ fun HomeScreen(
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
             when (tab) {
-                HubTab.STYLE -> StyleTab(glass, icons, onOpenIcons, onEditOnHome, onOpenGlass, onOpenPart)
+                HubTab.STYLE -> StyleTab(glass, icons, glassViewModel, onOpenIcons, onOpenPart)
                 HubTab.SETTINGS -> SettingsTab(glass, onTogglePart, onRestart, onExport, onImport)
             }
         }
@@ -137,50 +143,111 @@ private fun SettingsTab(
     }
 }
 
-/** Everything that changes how things look: the real icon preview, the shared glass look, each part's look. */
+/**
+ * Everything that changes how things look: a gallery of portrait previews (app icons and each glass part, drawn on
+ * the real screen over the current wallpaper; tap one to adjust it), then the shared Glass look's controls.
+ */
 @Composable
 private fun StyleTab(
     glass: GlassUiState,
     icons: IconsUiState,
+    glassViewModel: GlassViewModel,
     onOpenIcons: () -> Unit,
-    onEditOnHome: () -> Unit,
-    onOpenGlass: () -> Unit,
+    onOpenPart: (StudioPart) -> Unit,
+) = GlassEditorHost(glassViewModel) { actions ->
+  // The previews stay pinned at the top (as on the App icons page) while the glass controls scroll under them.
+  Column(Modifier.fillMaxSize()) {
+    HubHeader(glass, null)
+    SectionLabel(L("Preview"))
+    PreviewGallery(glass, icons, glassViewModel, onOpenIcons, onOpenPart)
+    Text(
+        L("Tap a preview to adjust that part"),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+    )
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    SectionLabel(L("Glass look"))
+                }
+                FilterChip(
+                    selected = glass.editingDark,
+                    onClick = { glassViewModel.setEditingDark(!glass.editingDark) },
+                    label = { Text(if (glass.editingDark) "☾ ${L("Dark")}" else "☀ ${L("Light")}", maxLines = 1) },
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+        }
+        item {
+            Text(
+                L("Shared by every part that follows it"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
+            )
+        }
+        // The shared look is edited here; a part's page edits that part.
+        if (glass.scope == null) glassLookItems(glass, glassViewModel, actions)
+    }
+  }
+}
+
+/** Portrait previews of every part, side by side; each opens its settings. */
+@Composable
+private fun PreviewGallery(
+    glass: GlassUiState,
+    icons: IconsUiState,
+    vm: GlassViewModel,
+    onOpenIcons: () -> Unit,
     onOpenPart: (StudioPart) -> Unit,
 ) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { HubHeader(glass, null) }
-        item { SectionLabel(L("Home screen")) }
-        item { IconsHero(icons, onOpenIcons, onEditOnHome) }
-
-        item { SectionLabel(L("Liquid Glass")) }
+    val parts = StudioPart.all.filter { it.scope != null }
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
-            GroupCard {
-                SettingRow(
-                    title = L("Glass look"),
-                    subtitle = L("Blur, tint, light and lens shared by every part"),
-                    icon = R.drawable.ic_drop,
-                    badgeColor = 0xFF0A84FF,
-                    onClick = onOpenGlass,
-                )
-                val parts = StudioPart.all.filter { it.scope != null }
-                parts.forEach { part ->
-                    RowDivider()
-                    val on = part.surfaces.any { glass.config.isOn(it) }
-                    val own = !glass.config.follows(part.scope!!, glass.editingDark)
-                    SettingRow(
-                        title = part.title,
-                        subtitle = when {
-                            !on -> L("Off · switch on in Settings")
-                            own -> L("Own look")
-                            else -> L("Glass look")
-                        },
-                        icon = part.icon,
-                        badgeColor = part.color,
-                        onClick = { onOpenPart(part) },
-                    )
+            GalleryCard(L("App icons"), appearanceSummary(icons), onOpenIcons) {
+                icons.portrait?.let {
+                    Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 }
             }
         }
+        items(parts, key = { it.scope!!.key }) { part ->
+            val on = part.surfaces.any { glass.config.isOn(it) }
+            val own = !glass.config.follows(part.scope!!, glass.editingDark)
+            GalleryCard(
+                title = part.title,
+                subtitle = when {
+                    !on -> L("Off · switch on in Settings")
+                    own -> L("Own look")
+                    else -> L("Follows glass look")
+                },
+                onClick = { onOpenPart(part) },
+            ) {
+                PartPreview(vm, part.scope, icons.styledIcons, Modifier.fillMaxSize())
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryCard(title: String, subtitle: String, onClick: () -> Unit, preview: @Composable () -> Unit) {
+    Column(Modifier.width(138.dp)) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(9f / 17f).clip(RoundedCornerShape(22.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) {
+            preview()
+            // Above the preview view, so a tap anywhere opens the part.
+            Box(Modifier.matchParentSize().clickable(onClick = onClick))
+        }
+        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp))
     }
 }
 
@@ -203,38 +270,6 @@ private fun StatusPill(active: Boolean, onRestart: () -> Unit) {
         }
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onRestart) { Text(L("Restart UI")) }
-    }
-}
-
-@Composable
-private fun IconsHero(icons: IconsUiState, onOpen: () -> Unit, onEditOnHome: () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(26.dp)).clickable(onClick = onOpen),
-        shape = RoundedCornerShape(26.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
-    ) {
-        Column {
-            Box(Modifier.fillMaxWidth().aspectRatio(1080f / 600f).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                icons.preview?.let {
-                    Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                }
-            }
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column {
-                    Text(L("App icons"), style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        appearanceSummary(icons),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = onEditOnHome, modifier = Modifier.weight(1f)) { Text(L("Edit on home screen")) }
-                    FilledTonalButton(onClick = onOpen, modifier = Modifier.weight(1f)) { Text(L("Icon source")) }
-                }
-            }
-        }
     }
 }
 

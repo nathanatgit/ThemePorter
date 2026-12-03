@@ -2,12 +2,14 @@ package dev.nebula.glass.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
@@ -15,23 +17,57 @@ import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
-import android.view.Gravity
+import android.graphics.Typeface
+import android.os.BatteryManager
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.TextView
+import androidx.core.graphics.PathParser
 import dev.nebula.glass.GlassSkin
 import dev.nebula.glass.GlassStyle
 import dev.nebula.glass.GlassText
 import dev.nebula.glass.Looks
 import dev.nebula.glass.Shapes
 import dev.nebula.glass.Surface
+import java.util.Date
+import java.util.Locale
 
-private val APP_COLOURS = intArrayOf(
-    0xFFFF3B5C.toInt(), 0xFF34C759.toInt(), 0xFFFFD60A.toInt(), 0xFF0A84FF.toInt(),
-    0xFFF4F5F7.toInt(), 0xFFFF9F0A.toInt(), 0xFF1C1C1E.toInt(), 0xFFBF5AF2.toInt(),
-)
+/** An installed app in the current icon style (from the chosen icon source), for the previews. */
+data class PreviewIcon(val label: String, val bitmap: Bitmap)
+
+/** The phone every preview is drawn as: NX733J's screen in px and its density. */
+internal object Phone {
+    const val W = 1216f
+    const val H = 2688f
+    const val DENSITY = 442f / 160f
+
+    /** Home screen grid: 4 columns, icon side and the top of each row, px. */
+    const val CELL = W / 4f
+    const val ICON = 168f
+    fun rowTop(r: Int) = 250f + r * 400f
+}
+
+/** Maps phone px onto a preview view: the width is filled, and the view is centred on [fit]'s focus (phone px). */
+internal class PhoneMap {
+    var k = 1f
+        private set
+    var oy = 0f
+        private set
+
+    fun fit(w: Int, h: Int, focus: Float) {
+        k = w / Phone.W
+        val full = Phone.H * k
+        oy = if (full <= h) (h - full) / 2f else (h / 2f - focus * k).coerceIn(h - full, 0f)
+    }
+
+    /** Phone dp in view px. */
+    val dp get() = Phone.DENSITY * k
+
+    fun x(v: Float) = v * k
+    fun y(v: Float) = oy + v * k
+    fun rect(l: Float, t: Float, r: Float, b: Float) = RectF(l * k, oy + t * k, r * k, oy + b * k)
+}
 
 private fun roundOff(v: View, radiusDp: Float) {
     v.outlineProvider = object : ViewOutlineProvider() {
@@ -41,28 +77,156 @@ private fun roundOff(v: View, radiusDp: Float) {
     v.clipToOutline = true
 }
 
-private fun drawHomeScene(c: Canvas, w: Float, h: Float, wallpaper: Bitmap?, paint: Paint, columns: Int = 4, sparse: Boolean = false, icons: Boolean = true, iconRowsLimit: Int = -1) {
-    paint.color = Color.WHITE
-    if (wallpaper != null && !wallpaper.isRecycled) {
-        val s = maxOf(w / wallpaper.width, h / wallpaper.height)
-        val dx = (w - wallpaper.width * s) / 2
-        val dy = (h - wallpaper.height * s) / 2
-        c.drawBitmap(wallpaper, null, RectF(dx, dy, dx + wallpaper.width * s, dy + wallpaper.height * s), paint)
-    } else {
-        paint.shader = LinearGradient(0f, 0f, w, h,
-            intArrayOf(0xFF8FB8D8.toInt(), 0xFFF0905A.toInt(), 0xFF28405E.toInt()), null, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w, h, paint)
-        paint.shader = null
+/** The current wallpaper, centre-cropped to the phone's screen. */
+private fun drawWallpaper(c: Canvas, map: PhoneMap, wallpaper: Bitmap?, paint: Paint) {
+    c.drawColor(0xFF1E1F23.toInt())
+    if (wallpaper == null || wallpaper.isRecycled) return
+    val screen = map.rect(0f, 0f, Phone.W, Phone.H)
+    val s = maxOf(screen.width() / wallpaper.width, screen.height() / wallpaper.height)
+    val w = wallpaper.width * s
+    val h = wallpaper.height * s
+    c.drawBitmap(wallpaper, null, RectF(screen.centerX() - w / 2, screen.centerY() - h / 2, screen.centerX() + w / 2, screen.centerY() + h / 2), paint)
+}
+
+private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = Color.WHITE
+    textAlign = Paint.Align.CENTER
+    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+}
+
+/** Icon [i] of the list, cycling; null when there are none yet. */
+private fun List<PreviewIcon>.at(i: Int): PreviewIcon? = if (isEmpty()) null else this[((i % size) + size) % size]
+
+private fun drawIcon(c: Canvas, icon: PreviewIcon?, box: RectF, paint: Paint) {
+    val b = icon?.bitmap ?: return
+    if (!b.isRecycled) c.drawBitmap(b, null, box, paint)
+}
+
+/** One home-screen app: its icon at cell ([col], [row]) and its label underneath. */
+private fun drawApp(c: Canvas, map: PhoneMap, icon: PreviewIcon?, col: Int, row: Int, paint: Paint, label: Boolean = true) {
+    icon ?: return
+    val cx = Phone.CELL * col + Phone.CELL / 2
+    val top = Phone.rowTop(row)
+    drawIcon(c, icon, map.rect(cx - Phone.ICON / 2, top, cx + Phone.ICON / 2, top + Phone.ICON), paint)
+    if (!label) return
+    labelPaint.textSize = 38f * map.k
+    labelPaint.setShadowLayer(4f * map.k, 0f, 1.5f * map.k, 0x80000000.toInt())
+    c.drawText(icon.label.take(8), map.x(cx), map.y(top + Phone.ICON + 58f), labelPaint)
+}
+
+/** Material glyphs (24 x 24 viewport) for tiles, shortcuts and the player. */
+internal object Glyphs {
+    const val WIFI = "M1,9l2,2c4.97,-4.97 13.03,-4.97 18,0l2,-2C16.93,2.93 7.08,2.93 1,9zM9,17l3,3 3,-3c-1.65,-1.66 -4.34,-1.66 -6,0zM5,13l2,2c2.76,-2.76 7.24,-2.76 10,0l2,-2C15.14,9.14 8.87,9.14 5,13z"
+    const val BLUETOOTH = "M17.71,7.71L12,2h-1v7.59L6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 11,14.41V22h1l5.71,-5.71 -4.3,-4.29 4.3,-4.29zM13,5.83l1.88,1.88L13,9.59V5.83zM14.88,16.29L13,18.17v-3.76l1.88,1.88z"
+    const val AIRPLANE = "M21,16v-2l-8,-5V3.5c0,-0.83 -0.67,-1.5 -1.5,-1.5S10,2.67 10,3.5V9l-8,5v2l8,-2.5V19l-2,1.5V22l3.5,-1 3.5,1v-1.5L13,19v-5.5l8,2.5z"
+    const val FLASHLIGHT = "M6,2h12v3H6zM6,7v1l2,3v11h8V11l2,-3V7H6zM12,15.5c-0.83,0 -1.5,-0.67 -1.5,-1.5s0.67,-1.5 1.5,-1.5 1.5,0.67 1.5,1.5 -0.67,1.5 -1.5,1.5z"
+    const val MOON = "M12,3c-4.97,0 -9,4.03 -9,9s4.03,9 9,9 9,-4.03 9,-9c0,-0.46 -0.04,-0.92 -0.1,-1.36 -0.98,1.37 -2.58,2.26 -4.4,2.26 -2.98,0 -5.4,-2.42 -5.4,-5.4 0,-1.81 0.89,-3.42 2.26,-4.4 -0.44,-0.06 -0.9,-0.1 -1.36,-0.1z"
+    const val ROTATE = "M7.11,8.53L5.7,7.11C4.8,8.27 4.24,9.61 4.07,11h2.02c0.14,-0.87 0.49,-1.72 1.02,-2.47zM6.09,13H4.07c0.17,1.39 0.72,2.73 1.62,3.89l1.41,-1.42c-0.52,-0.75 -0.87,-1.59 -1.01,-2.47zM7.1,18.32c1.16,0.9 2.51,1.44 3.9,1.61V17.9c-0.87,-0.15 -1.71,-0.49 -2.46,-1.03L7.1,18.32zM13,4.07V1L8.45,5.55 13,10V6.09c2.84,0.48 5,2.94 5,5.91s-2.16,5.43 -5,5.91v2.02c3.95,-0.49 7,-3.85 7,-7.93s-3.05,-7.44 -7,-7.93z"
+    const val LOCATION = "M12,2C8.13,2 5,5.13 5,9c0,5.25 7,13 7,13s7,-7.75 7,-13c0,-3.87 -3.13,-7 -7,-7zM12,11.5c-1.38,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5 2.5,1.12 2.5,2.5 -1.12,2.5 -2.5,2.5z"
+    const val SUN = "M20,8.69V4h-4.69L12,0.69 8.69,4H4v4.69L0.69,12 4,15.31V20h4.69L12,23.31 15.31,20H20v-4.69L23.31,12 20,8.69zM12,18c-3.31,0 -6,-2.69 -6,-6s2.69,-6 6,-6 6,2.69 6,6 -2.69,6 -6,6z"
+    const val VOLUME = "M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z"
+    const val NOTE = "M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55 -2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4V7h4V3h-6z"
+    const val PLAY = "M8,5v14l11,-7z"
+    const val PREV = "M6,6h2v12H6zM9.5,12l8.5,6V6z"
+    const val NEXT = "M6,18l8.5,-6L6,6v12zM16,6v12h2V6h-2z"
+    const val BELL = "M12,22c1.1,0 2,-0.9 2,-2h-4c0,1.1 0.89,2 2,2zM18,16v-5c0,-3.07 -1.64,-5.64 -4.5,-6.32V4c0,-0.83 -0.67,-1.5 -1.5,-1.5s-1.5,0.67 -1.5,1.5v0.68C7.63,5.36 6,7.92 6,11v5l-2,2v1h16v-1l-2,-2z"
+    const val CAMERA ="M9,2L7.17,4H4c-1.1,0 -2,0.9 -2,2v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2h-3.17L15,2H9zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zM12,15.2c1.77,0 3.2,-1.43 3.2,-3.2S13.77,8.8 12,8.8 8.8,10.23 8.8,12s1.43,3.2 3.2,3.2z"
+
+    private val cache = HashMap<String, Path>()
+    private val m = Matrix()
+    private val out = Path()
+
+    /** [data] drawn [size] px wide, centred on ([cx], [cy]). */
+    fun draw(c: Canvas, data: String, cx: Float, cy: Float, size: Float, paint: Paint) {
+        val p = cache.getOrPut(data) { PathParser.createPathFromPathData(data).apply { fillType = Path.FillType.EVEN_ODD } }
+        val s = size / 24f
+        m.setScale(s, s)
+        m.postTranslate(cx - size / 2, cy - size / 2)
+        out.reset()
+        p.transform(m, out)
+        out.fillType = Path.FillType.EVEN_ODD
+        c.drawPath(out, paint)
     }
-    if (!icons) return
-    val cell = w / columns
-    val rows = if (iconRowsLimit > 0) iconRowsLimit else ((h / cell).toInt() + 1)
-    for (i in 0 until rows * columns) {
-        if (sparse && (i % columns + i / columns) % 2 == 1) continue
-        val x = (i % columns + 0.22f) * cell
-        val y = (i / columns + 0.16f) * cell
-        paint.color = APP_COLOURS[(i * 3 + i / columns) % APP_COLOURS.size]
-        c.drawRoundRect(x, y, x + cell * 0.56f, y + cell * 0.56f, cell * 0.14f, cell * 0.14f, paint)
+}
+
+/** The clock and date as the phone shows them now. */
+private object Now {
+    fun time(ctx: Context): String = android.text.format.DateFormat.getTimeFormat(ctx).format(Date())
+    fun date(): String {
+        val loc = Locale.getDefault()
+        val pattern = android.text.format.DateFormat.getBestDateTimePattern(loc, "MMMdEEEE")
+        return java.text.SimpleDateFormat(pattern, loc).format(Date())
+    }
+    fun battery(ctx: Context): Int = try {
+        ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let {
+            val level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            if (level < 0) null else level * 100 / scale.coerceAtLeast(1)
+        } ?: 80
+    } catch (_: Throwable) { 80 }
+}
+
+/**
+ * A screen of the phone: the wallpaper (plus whatever [drawScene] adds) as the backdrop view, and glass elements
+ * placed over it in phone px with [put]. The lens samples the backdrop view, as on the device.
+ */
+@SuppressLint("ViewConstructor")
+internal open class PhoneScene(context: Context, protected val wallpaper: () -> Bitmap?, private val focus: Float) : FrameLayout(context) {
+    protected val map = PhoneMap()
+    protected val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val placed = ArrayList<Pair<View, RectF>>()
+
+    val scene: View = object : View(context) {
+        override fun onDraw(c: Canvas) {
+            drawWallpaper(c, map, wallpaper(), paint)
+            drawScene(c)
+        }
+    }
+
+    /**
+     * The wallpaper alone, under [scene]: what the launcher's folder, widget and dock glass sample (the shared
+     * wallpaper backdrop, never the icons around them). Attached, so the lens finds its offset on screen.
+     */
+    val wallpaperOnly: View = object : View(context) {
+        override fun onDraw(c: Canvas) = drawWallpaper(c, map, wallpaper(), paint)
+    }
+
+    init {
+        roundOff(this, 20f)
+        addView(wallpaperOnly, LayoutParams(-1, -1))
+        addView(scene, LayoutParams(-1, -1))
+        // Glass outline rings are drawn just outside each element, as on the device: not clipped to the element.
+        clipChildren = false
+    }
+
+    protected open fun drawScene(c: Canvas) {}
+
+    /** A glass element over the backdrop at the phone rect [l], [t], [r], [b]; [body] draws it in its own px. */
+    protected fun put(l: Float, t: Float, r: Float, b: Float, body: View.(Canvas) -> Unit): View {
+        val v = object : View(context) {
+            override fun onDraw(c: Canvas) = body(c)
+        }
+        placed += v to RectF(l, t, r, b)
+        addView(v, LayoutParams(-2, -2))
+        return v
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val w = right - left
+        val h = bottom - top
+        map.fit(w, h, focus)
+        fun place(v: View, r: RectF) {
+            v.measure(MeasureSpec.makeMeasureSpec(r.width().toInt().coerceAtLeast(1), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(r.height().toInt().coerceAtLeast(1), MeasureSpec.EXACTLY))
+            v.layout(r.left.toInt(), r.top.toInt(), r.left.toInt() + v.measuredWidth, r.top.toInt() + v.measuredHeight)
+        }
+        place(wallpaperOnly, RectF(0f, 0f, w.toFloat(), h.toFloat()))
+        place(scene, RectF(0f, 0f, w.toFloat(), h.toFloat()))
+        for ((v, d) in placed) place(v, map.rect(d.left, d.top, d.right, d.bottom))
+    }
+
+    open fun refresh() {
+        for (i in 0 until childCount) getChildAt(i).invalidate()
     }
 }
 
@@ -74,6 +238,7 @@ class PreviewStage(
     private val wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean = { false },
     private val pick: (Surface) -> Unit = {},
+    private val icons: () -> List<PreviewIcon> = { emptyList() },
 ) : LinearLayout(context) {
     private val parts = ArrayList<View>()
 
@@ -82,39 +247,15 @@ class PreviewStage(
     fun show(scope: Surface?) {
         removeAllViews()
         parts.clear()
-        fun panel(s: Surface, showBadge: Boolean = false): View {
-            val view: View = when (s) {
-                Surface.LOCK_WIDGET -> LockPreview(context, style, wallpaper, nightMode)
-                Surface.FOLDER -> HomePreview(context, { style(Surface.FOLDER) }, wallpaper, nightMode)
-                Surface.HOME_WIDGET -> WidgetPreview(context, { style(Surface.HOME_WIDGET) }, wallpaper, nightMode)
-                Surface.DOCK -> DockPreview(context, { style(Surface.DOCK) }, shapes, wallpaper, nightMode)
-                else -> PanelPreview(context, s, { style(s) }, wallpaper, nightMode)
-            }
-            parts.add(view)
-            if (!showBadge) return view
-            val wrap = FrameLayout(context)
-            roundOff(wrap, 20f)
-            wrap.addView(view, FrameLayout.LayoutParams(-1, -1))
-            val dp = resources.displayMetrics.density
-            val badge = TextView(context).apply {
-                text = badgeLabel(s)
-                textSize = 10.5f
-                setTextColor(Color.WHITE)
-                setShadowLayer(3f * dp, 0f, 1f * dp, 0x99000000.toInt())
-                setPadding((8 * dp).toInt(), (3 * dp).toInt(), (8 * dp).toInt(), (3 * dp).toInt())
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(0x4D000000)
-                    cornerRadius = 10 * dp
-                }
-            }
-            wrap.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
-                leftMargin = (6 * dp).toInt()
-                bottomMargin = (5 * dp).toInt()
-            })
-            return wrap
-        }
+        fun panel(s: Surface): View = when (s) {
+            Surface.LOCK_WIDGET -> LockPreview(context, style, wallpaper, nightMode, icons)
+            Surface.FOLDER -> HomePreview(context, { style(Surface.FOLDER) }, wallpaper, nightMode, icons)
+            Surface.HOME_WIDGET -> WidgetPreview(context, { style(Surface.HOME_WIDGET) }, wallpaper, nightMode, icons)
+            Surface.DOCK -> DockPreview(context, { style(Surface.DOCK) }, shapes, wallpaper, nightMode, icons)
+            else -> PanelPreview(context, s, { style(s) }, shapes, wallpaper, nightMode, icons)
+        }.also { parts.add(it) }
         if (scope != null) {
-            addView(panel(scope, showBadge = false), LayoutParams(-1, -1))
+            addView(panel(scope), LayoutParams(-1, -1))
             return
         }
         val gap = (7 * resources.displayMetrics.density).toInt()
@@ -126,7 +267,7 @@ class PreviewStage(
         for ((r, surfaces) in grid.withIndex()) {
             val row = LinearLayout(context)
             for ((i, s) in surfaces.withIndex()) {
-                val v = panel(s, showBadge = true)
+                val v = panel(s)
                 v.contentDescription = "${s.title}: edit"
                 v.isClickable = true
                 v.setOnClickListener { pick(s) }
@@ -136,85 +277,45 @@ class PreviewStage(
         }
     }
 
-    private fun badgeLabel(s: Surface) = when (s) {
-        Surface.CONTROL_CENTER -> L("Control centre")
-        Surface.NOTIFICATION -> L("Notifications")
-        Surface.LOCK_WIDGET -> L("Lock screen")
-        Surface.FOLDER -> L("Folders")
-        Surface.HOME_WIDGET -> L("Home widgets")
-        Surface.DOCK -> L("Dock panel")
-        else -> s.title
-    }
-
     fun refresh() {
-        for (p in parts) when (p) {
-            is HomePreview -> p.refresh()
-            is WidgetPreview -> p.refresh()
-            is DockPreview -> p.refresh()
-            is LockPreview -> p.refresh()
-            else -> p.invalidate()
-        }
+        for (p in parts) if (p is PhoneScene) p.refresh() else p.invalidate()
     }
 }
 
+/** The lock screen: dimmed wallpaper, glass clock, date, two widgets, a notification card, the shortcuts. */
 @SuppressLint("ViewConstructor")
 internal class LockPreview(
     context: Context,
     private val style: (Surface) -> GlassStyle,
-    private val wallpaper: () -> Bitmap?,
+    wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
-) : FrameLayout(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val scene = object : View(context) {
-        override fun onDraw(c: Canvas) {
-            drawHomeScene(c, width.toFloat(), height.toFloat(), wallpaper(), paint, icons = false)
-            val st = style(Surface.LOCK_WIDGET)
-            if (st.enabled) c.drawColor(Color.argb((Looks.backdropDim(Surface.LOCK_WIDGET, st) * 255).toInt(), 0, 0, 0))
-        }
+    private val icons: () -> List<PreviewIcon>,
+) : PhoneScene(context, wallpaper, focus = 1150f) {
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+
+    override fun drawScene(c: Canvas) {
+        val st = style(Surface.LOCK_WIDGET)
+        if (st.enabled) c.drawColor(Color.argb((Looks.backdropDim(Surface.LOCK_WIDGET, st) * 255).toInt(), 0, 0, 0))
+        ink.color = Color.WHITE
+        ink.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        ink.textSize = 50f * map.k
+        ink.setShadowLayer(4f * map.k, 0f, 1f * map.k, 0x66000000)
+        c.drawText(Now.date(), map.x(Phone.W / 2), map.y(330f), ink)
     }
-    private val clock = Clock()
-    private val widget = Dot(Surface.LOCK_WIDGET, "7°")
-    private val shortcut = Dot(Surface.LOCK_SHORTCUT, "")
-    private val card = Card()
 
     init {
-        roundOff(this, 20f)
-        for (v in listOf(scene, clock, card, widget, shortcut)) addView(v, LayoutParams(-1, -1))
-    }
-
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val w = right - left
-        val h = bottom - top
-        fun place(v: View, l: Float, t: Float, r: Float, b: Float) {
-            v.measure(MeasureSpec.makeMeasureSpec((r - l).toInt(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec((b - t).toInt(), MeasureSpec.EXACTLY))
-            v.layout(l.toInt(), t.toInt(), r.toInt(), b.toInt())
-        }
-        place(scene, 0f, 0f, w.toFloat(), h.toFloat())
-        val d = h * 0.26f
-        place(clock, 0f, 0f, w.toFloat(), h * 0.56f)
-        place(card, w * 0.05f, h * 0.60f, w * 0.95f, h * 0.92f)
-        place(widget, w * 0.06f, h * 0.17f, w * 0.06f + d, h * 0.17f + d)
-        place(shortcut, w * 0.94f - d, h * 0.17f, w * 0.94f, h * 0.17f + d)
-    }
-
-    fun refresh() {
-        for (v in listOf(scene, clock, widget, shortcut, card)) v.invalidate()
-    }
-
-    private inner class Clock : View(context) {
-        private val glass = GlassText().apply { onReady = { postInvalidate() } }
-        private val type = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Clock: glass digits of the time now.
+        val glass = GlassText().apply { onReady = { postInvalidate() } }
+        val type = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL)
-            textAlign = Paint.Align.LEFT
+            typeface = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
         }
-
-        override fun onDraw(c: Canvas) {
+        put(0f, 360f, Phone.W, 760f) { c ->
             val st = style(Surface.LOCK_CLOCK)
-            type.textSize = height * 0.72f
-            val text = "9:41"
+            type.textSize = height * 0.86f
+            val text = Now.time(context)
             val x = (width - type.measureText(text)) / 2
-            val baseline = height * 0.80f
+            val baseline = height * 0.86f
             var drawn = false
             if (st.enabled && glass.isAvailable) {
                 glass.tint = st.body(glass.tuneFor(DEVICE_CLOCK_PX, Color.WHITE, 0.6f, st.glow, st.refraction, st.dispersion, st.vibrancy))
@@ -222,185 +323,207 @@ internal class LockPreview(
                 glass.glowColor = st.glowRgb
                 glass.lightX = st.lightX
                 glass.lightY = st.lightY
-                glass.blurRadius = st.blurPx(20f) * width / SCREEN_PX
+                glass.blurRadius = st.blurPx(20f) * map.k
                 glass.setText(text, type)
                 drawn = glass.draw(c, this, scene, x, baseline)
             }
             if (!drawn) c.drawText(text, x, baseline, type)
         }
+        // Widgets under the clock: battery and today's date.
+        dot(Surface.LOCK_WIDGET, 380f, 860f) { "${Now.battery(context)}%" }
+        dot(Surface.LOCK_WIDGET, 660f, 860f) { java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH).toString() }
+        // A notification card.
+        val lens = Looks.base(Surface.LOCK_CARD, context)
+        val skin = GlassSkin()
+        val box = RectF()
+        val text = Paint(Paint.ANTI_ALIAS_FLAG)
+        put(48f, 1880f, Phone.W - 48f, 2140f) { c ->
+            if (!c.isHardwareAccelerated) return@put
+            val st = style(Surface.LOCK_CARD)
+            val night = nightMode()
+            val r = 30f * map.dp
+            box.set(0f, 0f, width.toFloat(), height.toFloat())
+            if (st.enabled) {
+                Looks.style(lens, Surface.LOCK_CARD, map.dp, r, night = night, st = st)
+                lens.glassTint = Looks.lockCardBody(st, night)
+                lens.frostCoat = !st.tinted
+                lens.blurRadiusOverride = st.blurPx(14f * Phone.DENSITY) * map.k
+                if (!lens.draw(c, this, scene, box)) {
+                    skin.drawPanel(c, box, GlassSkin.uniform(r), Looks.lockCardBody(st, night),
+                        Looks.specular(Surface.LOCK_CARD) * st.glow, map.dp, st)
+                }
+            } else {
+                text.color = if (night) 0xD91C1C1E.toInt() else 0xD9FFFFFF.toInt()
+                c.drawRoundRect(box, r, r, text)
+            }
+            val app = icons().at(2)
+            val side = 120f * map.k
+            val left = 44f * map.k
+            drawIcon(c, app, RectF(left, (height - side) / 2, left + side, (height + side) / 2), paint)
+            text.color = if (night) Color.WHITE else 0xFF141418.toInt()
+            text.textSize = 46f * map.k
+            text.isFakeBoldText = true
+            val tx = left + side + 36f * map.k
+            c.drawText(app?.label ?: "", tx, height * 0.43f, text)
+            text.isFakeBoldText = false
+            text.textSize = 40f * map.k
+            text.alpha = 0xB0
+            c.drawText(Now.time(context), tx, height * 0.72f, text)
+            text.alpha = 0xFF
+        }
+        // Bottom shortcuts: torch and camera.
+        shortcut(110f, Glyphs.FLASHLIGHT)
+        shortcut(Phone.W - 110f - 170f, Glyphs.CAMERA)
     }
 
-    private inner class Dot(private val surface: Surface, private val label: String) : View(context) {
-        private val lens = Looks.base(surface, context)
-        private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; isFakeBoldText = true }
-
-        override fun onDraw(c: Canvas) {
+    private fun dot(surface: Surface, l: Float, t: Float, label: () -> String) {
+        val d = 180f
+        put(l, t, l + d, t + d) { c ->
             val st = style(surface)
-            val night = nightMode()
             val r = width / 2f
-            if (st.enabled) {
-                if (surface != Surface.LOCK_WIDGET) {
-                    Looks.style(lens, surface, resources.displayMetrics.density, r, night = night, st = st)
-                    lens.blurRadiusOverride = st.blurPx(lens.defaultBlurPx) * 0.4f
-                    lens.draw(c, this, scene, null)
-                }
-            } else if (surface == Surface.LOCK_WIDGET) {
+            if (!st.enabled) {
                 ink.color = 0x40FFFFFF
                 c.drawCircle(r, r, r, ink)
             }
             ink.color = Color.WHITE
-            ink.textSize = r * 0.8f
-            if (label.isEmpty()) c.drawCircle(r, r, r * 0.3f, ink)
-            else c.drawText(label, r, r - (ink.ascent() + ink.descent()) / 2, ink)
+            ink.textSize = r * 0.62f
+            ink.isFakeBoldText = true
+            ink.clearShadowLayer()
+            c.drawText(label(), r, r - (ink.ascent() + ink.descent()) / 2, ink)
+            ink.isFakeBoldText = false
         }
     }
 
-    private inner class Card : View(context) {
-        private val lens = Looks.base(Surface.LOCK_CARD, context)
-        private val skin = GlassSkin()
-        private val box = RectF()
-        private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        override fun onDraw(c: Canvas) {
-            if (!c.isHardwareAccelerated) return
-            val st = style(Surface.LOCK_CARD)
+    private fun shortcut(l: Float, glyph: String) {
+        val lens = Looks.base(Surface.LOCK_SHORTCUT, context)
+        val d = 170f
+        put(l, 2400f, l + d, 2400f + d) { c ->
+            val st = style(Surface.LOCK_SHORTCUT)
             val night = nightMode()
-            val dp = resources.displayMetrics.density
-            val r = height * 0.3f
-            box.set(0f, 0f, width.toFloat(), height.toFloat())
+            val r = width / 2f
             if (st.enabled) {
-                Looks.style(lens, Surface.LOCK_CARD, dp * 0.6f, r, night = night, st = st)
-                lens.glassTint = Looks.lockCardBody(st, night)
-                lens.frostCoat = !st.tinted
-                lens.blurRadiusOverride = st.blurPx(14f * dp) * scene.width / SCREEN_PX
-                if (!lens.draw(c, this, scene, box)) {
-                    skin.drawPanel(c, box, GlassSkin.uniform(r), Looks.lockCardBody(st, night),
-                        Looks.specular(Surface.LOCK_CARD) * st.glow, dp * 0.6f, st)
-                }
+                Looks.style(lens, Surface.LOCK_SHORTCUT, map.dp, r, night = night, st = st)
+                lens.blurRadiusOverride = st.blurPx(lens.defaultBlurPx) * map.k
+                lens.draw(c, this, scene, null)
             } else {
-                ink.color = if (night) 0xD91C1C1E.toInt() else 0xD9FFFFFF.toInt()
-                c.drawRoundRect(box, r, r, ink)
+                ink.color = 0x40000000
+                c.drawCircle(r, r, r, ink)
             }
-            ink.color = APP_COLOURS[1]
-            val side = height * 0.42f
-            c.drawRoundRect(side * 0.6f, (height - side) / 2, side * 1.6f, (height + side) / 2, side * 0.25f, side * 0.25f, ink)
-            ink.color = if (night) Color.WHITE else 0xFF141418.toInt()
-            ink.textSize = height * 0.34f
-            ink.isFakeBoldText = true
-            c.drawText("See you at eight", side * 2.1f, height / 2f - (ink.ascent() + ink.descent()) / 2, ink)
+            ink.color = Color.WHITE
+            Glyphs.draw(c, glyph, r, r, r * 0.9f, ink)
         }
     }
 
     private companion object {
-        const val SCREEN_PX = 1216f
         const val DEVICE_CLOCK_PX = 300f
     }
 }
 
-/** Folder tiles preview ([Surface.FOLDER]), respecting live `folderCorner` and Frost. */
+/**
+ * Glass folder tile on the home screen ([Surface.FOLDER]), with its apps' icons: the launcher's look (Nubia's 16 dp
+ * corner unless set, the wallpaper alone behind it).
+ */
+private fun PhoneScene.folderBody(
+    c: Canvas, v: View, lens: dev.nebula.glass.LensGlass, st: GlassStyle, night: Boolean, map: PhoneMap, fill: Paint,
+) {
+    val r = minOf(16f * map.dp, v.width / 2f)
+    if (st.enabled) {
+        Looks.style(lens, Surface.FOLDER, map.dp, r, night = night, st = st)
+        lens.blurRadiusOverride = st.blurPx(Looks.FOLDER_PREBLUR_PX * map.k)
+        lens.draw(c, v, wallpaperOnly, null)
+    } else {
+        fill.color = if (night) 0xB0303034.toInt() else 0xB0EDEDF0.toInt()
+        c.drawRoundRect(0f, 0f, v.width.toFloat(), v.height.toFloat(), r, r, fill)
+    }
+}
+
+/** The home screen with a large and a small folder ([Surface.FOLDER]) among real apps. */
 @SuppressLint("ViewConstructor")
 internal class HomePreview(
     context: Context,
     private val style: () -> GlassStyle,
-    private val wallpaper: () -> Bitmap?,
+    wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
-) : FrameLayout(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val scene = object : View(context) {
-        override fun onDraw(c: Canvas) = drawHomeScene(c, width.toFloat(), height.toFloat(), wallpaper(), paint, columns = 6, sparse = true)
+    private val icons: () -> List<PreviewIcon>,
+) : PhoneScene(context, wallpaper, focus = 1000f) {
+    override fun drawScene(c: Canvas) {
+        val list = icons()
+        for (col in 0 until 4) drawApp(c, map, list.at(col), col, 0, paint)
+        drawApp(c, map, list.at(4), 3, 1, paint)
+        drawApp(c, map, list.at(5), 3, 2, paint)
+        for (col in 0 until 4) drawApp(c, map, list.at(6 + col), col, 3, paint)
+        labelPaint.textSize = 38f * map.k
+        c.drawText(L("Folders"), map.x(Phone.CELL), map.y(Phone.rowTop(2) + Phone.ICON + 58f), labelPaint)
     }
-    private val tiles = listOf(Tile(), Tile())
 
     init {
-        roundOff(this, 20f)
-        addView(scene, LayoutParams(-1, -1))
-        val row = LinearLayout(context)
-        val pad = (8 * resources.displayMetrics.density).toInt()
-        row.setPadding(pad, pad, 0, pad)
-        for (t in tiles) row.addView(t, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = pad })
-        addView(row, LayoutParams(-1, -1))
-    }
-
-    fun refresh() {
-        scene.invalidate()
-        tiles.forEach { it.invalidate() }
-    }
-
-    private inner class Tile : View(context) {
-        private val lens = Looks.base(Surface.FOLDER, context)
-        private val icon = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        override fun onDraw(c: Canvas) {
-            val dp = resources.displayMetrics.density
-            val st = style()
-            val night = nightMode()
-            val defaultR = minOf(width, height) * 0.24f
-            val r = if (st.cornerDp >= 0) minOf(st.cornerDp * dp * 0.55f, minOf(width, height) / 2f) else defaultR
-            if (st.enabled) {
-                Looks.style(lens, Surface.FOLDER, dp * 0.55f, defaultR, night = night, st = st)
-                lens.blurRadiusOverride = st.blurPx(Looks.FOLDER_PREBLUR_PX * 0.42f)
-                lens.draw(c, this, scene, null)
-            } else {
-                icon.color = if (night) 0xB0303034.toInt() else 0xB0EDEDF0.toInt()
-                c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, icon)
-            }
-            val size = minOf(width, height) * 0.28f
-            val gap = size * 0.24f
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val big = Looks.base(Surface.FOLDER, context)
+        // Large folder: 2 x 2 cells, four apps.
+        val bl = Phone.CELL / 2 - Phone.ICON / 2
+        val bt = Phone.rowTop(1)
+        val bs = Phone.CELL + Phone.ICON
+        put(bl, bt, bl + bs, bt + bs) { c ->
+            folderBody(c, this, big, style(), nightMode(), map, fill)
+            val list = icons()
+            val side = width * 0.36f
+            val gap = width * 0.08f
             for (i in 0 until 4) {
-                val x = width / 2f + (if (i % 2 == 0) -size - gap / 2 else gap / 2)
-                val y = height / 2f + (if (i < 2) -size - gap / 2 else gap / 2)
-                icon.color = APP_COLOURS[i]
-                c.drawRoundRect(x, y, x + size, y + size, size * 0.26f, size * 0.26f, icon)
+                val x = width / 2f + (if (i % 2 == 0) -side - gap / 2 else gap / 2)
+                val y = height / 2f + (if (i < 2) -side - gap / 2 else gap / 2)
+                drawIcon(c, list.at(10 + i), RectF(x, y, x + side, y + side), paint)
+            }
+        }
+        // Small folder: one cell, nine apps.
+        val small = Looks.base(Surface.FOLDER, context)
+        val sl = Phone.CELL * 2 + Phone.CELL / 2 - Phone.ICON / 2
+        val st0 = Phone.rowTop(1)
+        put(sl, st0, sl + Phone.ICON, st0 + Phone.ICON) { c ->
+            folderBody(c, this, small, style(), nightMode(), map, fill)
+            val list = icons()
+            val side = width * 0.24f
+            val gap = width * 0.06f
+            val start = (width - 3 * side - 2 * gap) / 2
+            for (i in 0 until 9) {
+                val x = start + (i % 3) * (side + gap)
+                val y = start + (i / 3) * (side + gap)
+                drawIcon(c, list.at(i), RectF(x, y, x + side, y + side), paint)
             }
         }
     }
 }
 
-/** Home screen app widget preview ([Surface.HOME_WIDGET]): refractive widget card + inner glass pills. */
+/** Home screen widget ([Surface.HOME_WIDGET]): a clock card with two glass rows of app shortcuts. */
 @SuppressLint("ViewConstructor")
 internal class WidgetPreview(
     context: Context,
     private val style: () -> GlassStyle,
-    private val wallpaper: () -> Bitmap?,
+    wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
-) : FrameLayout(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val scene = object : View(context) {
-        override fun onDraw(c: Canvas) = drawHomeScene(c, width.toFloat(), height.toFloat(), wallpaper(), paint, columns = 5, sparse = true)
+    private val icons: () -> List<PreviewIcon>,
+) : PhoneScene(context, wallpaper, focus = 900f) {
+    override fun drawScene(c: Canvas) {
+        val list = icons()
+        for (col in 0 until 4) drawApp(c, map, list.at(col), col, 0, paint)
+        for (col in 0 until 4) drawApp(c, map, list.at(4 + col), col, 3, paint)
     }
-    private val card = Card()
 
     init {
-        roundOff(this, 20f)
-        addView(scene, LayoutParams(-1, -1))
-        val padH = (10 * resources.displayMetrics.density).toInt()
-        val padV = (8 * resources.displayMetrics.density).toInt()
-        addView(card, LayoutParams(-1, -1).apply { setMargins(padH, padV, padH, padV) })
-    }
-
-    fun refresh() {
-        scene.invalidate()
-        card.invalidate()
-    }
-
-    private inner class Card : View(context) {
-        private val lens = Looks.base(Surface.HOME_WIDGET, context)
-        private val skin = GlassSkin()
-        private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val sub = RectF()
-
-        override fun onDraw(c: Canvas) {
-            val dp = resources.displayMetrics.density
+        val lens = Looks.base(Surface.HOME_WIDGET, context)
+        val skin = GlassSkin()
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+        val sub = RectF()
+        put(48f, Phone.rowTop(1) - 20f, Phone.W - 48f, Phone.rowTop(3) - 90f) { c ->
             val st = style()
             val night = nightMode()
             val w = width.toFloat()
             val h = height.toFloat()
-            if (w <= 0f || h <= 0f) return
-            val r = minOf(w, h) * 0.24f
+            if (w <= 0f || h <= 0f) return@put
+            val r = 28f * map.dp
             if (st.enabled) {
-                Looks.style(lens, Surface.HOME_WIDGET, dp * 0.55f, r, night = night, st = st)
-                lens.blurRadiusOverride = st.blurPx(Looks.FOLDER_PREBLUR_PX * 0.42f)
-                lens.draw(c, this, scene, null)
+                Looks.style(lens, Surface.HOME_WIDGET, map.dp, r, night = night, st = st)
+                lens.blurRadiusOverride = st.blurPx(Looks.FOLDER_PREBLUR_PX * map.k)
+                lens.draw(c, this, wallpaperOnly, null)
             } else {
                 ink.color = if (night) 0xD91C1C1E.toInt() else 0xD9F4F5F7.toInt()
                 c.drawRoundRect(0f, 0f, w, h, r, r, ink)
@@ -409,114 +532,94 @@ internal class WidgetPreview(
             ink.color = fg
             ink.isFakeBoldText = true
             ink.textSize = h * 0.30f
-            c.drawText("23°", w * 0.08f, h * 0.40f, ink)
+            c.drawText(Now.time(context), w * 0.07f, h * 0.44f, ink)
             ink.isFakeBoldText = false
-            ink.textSize = h * 0.16f
-            c.drawText("Sunny · Thu", w * 0.08f, h * 0.60f, ink)
-
-            // Inner widget row cells (matching LauncherWidgets.drawInner)
+            ink.textSize = h * 0.10f
+            c.drawText(Now.date(), w * 0.07f, h * 0.62f, ink)
+            // Inner glass rows: shortcuts to two apps.
             val innerBase = if (Looks.dark(night)) 0x38FFFFFF else 0x73FFFFFF
             val innerTint = Looks.body(Surface.HOME_WIDGET, st, night, innerBase, 0x6B)
+            val list = icons()
             for (i in 0..1) {
-                val top = h * (0.15f + i * 0.39f)
-                sub.set(w * 0.48f, top, w * 0.93f, top + h * 0.31f)
+                val top = h * (0.14f + i * 0.40f)
+                sub.set(w * 0.50f, top, w * 0.94f, top + h * 0.32f)
                 val sr = sub.height() * 0.34f
-                if (st.enabled) {
-                    skin.draw(c, sub, GlassSkin.uniform(sr), innerTint, 0.6f * st.glow, dp * 0.55f, st)
-                } else {
-                    ink.color = if (night) 0xFF2C2C30.toInt() else Color.WHITE
-                    c.drawRoundRect(sub, sr, sr, ink)
-                }
+                if (st.enabled) skin.draw(c, sub, GlassSkin.uniform(sr), innerTint, 0.6f * st.glow, map.dp, st)
+                else { ink.color = if (night) 0xFF2C2C30.toInt() else Color.WHITE; c.drawRoundRect(sub, sr, sr, ink) }
+                val app = list.at(8 + i)
+                val side = sub.height() * 0.62f
+                val il = sub.left + sub.height() * 0.2f
+                drawIcon(c, app, RectF(il, sub.centerY() - side / 2, il + side, sub.centerY() + side / 2), paint)
                 ink.color = fg
                 ink.isFakeBoldText = true
-                ink.textSize = sub.height() * 0.46f
-                c.drawText(if (i == 0) "14:00 Review" else "6,859 Steps",
-                    sub.left + sub.height() * 0.32f, sub.centerY() - (ink.ascent() + ink.descent()) / 2f, ink)
+                ink.textSize = sub.height() * 0.32f
+                c.drawText((app?.label ?: "").take(8), il + side + sub.height() * 0.2f, sub.centerY() - (ink.ascent() + ink.descent()) / 2f, ink)
+                ink.isFakeBoldText = false
             }
         }
     }
 }
 
-/** Home screen dock preview ([Surface.DOCK]), reflecting live `dockWidth`, `dockPad`, `dockCorner`, and optics. */
+/** The dock ([Surface.DOCK]) with the live width, height, offsets and corner, under real app icons. */
 @SuppressLint("ViewConstructor")
 internal class DockPreview(
     context: Context,
     private val style: () -> GlassStyle,
     private val shapes: () -> Shapes,
-    private val wallpaper: () -> Bitmap?,
+    wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
-) : FrameLayout(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val scene = object : View(context) {
-        override fun onDraw(c: Canvas) = drawHomeScene(c, width.toFloat(), height.toFloat(), wallpaper(), paint, columns = 4, sparse = false, iconRowsLimit = 1)
+    private val icons: () -> List<PreviewIcon>,
+) : PhoneScene(context, wallpaper, focus = 2050f) {
+    override fun drawScene(c: Canvas) {
+        val list = icons()
+        for (row in 2..4) for (col in 0 until 4) drawApp(c, map, list.at(row * 4 + col), col, row, paint)
     }
-    private val bar = Bar()
 
     init {
-        roundOff(this, 20f)
-        addView(scene, LayoutParams(-1, -1))
-        addView(bar, LayoutParams(-1, -1))
-    }
-
-    fun refresh() {
-        scene.invalidate()
-        bar.invalidate()
-    }
-
-    private inner class Bar : View(context) {
-        private val lens = Looks.base(Surface.DOCK, context)
-        private val box = RectF()
-        private val icon = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        override fun onDraw(c: Canvas) {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            if (w <= 0f || h <= 0f) return
-            val dp = resources.displayMetrics.density
+        val lens = Looks.base(Surface.DOCK, context)
+        val box = RectF()
+        put(0f, 2150f, Phone.W, Phone.H) { c ->
             val st = style()
             val sh = shapes()
             val night = nightMode()
-
-            val iconSide = minOf(h * 0.30f, w * 0.13f)
-            val cy = h * 0.70f
-            val padPx = (sh.dockPad / 12f) * (iconSide * 0.32f)
-            val fullW = w * 0.88f
-            val dockW = fullW * (sh.dockWidth / 100f)
-            val top = (cy - iconSide / 2f - padPx).coerceAtLeast(h * 0.32f)
-            val bot = (cy + iconSide / 2f + padPx).coerceAtMost(h * 0.95f)
-            box.set((w - dockW) / 2f, top, (w + dockW) / 2f, bot)
-            // The preview is drawn at about 0.45 of real size, like the corner radius below.
-            box.offset(sh.dockOffsetX * dp * 0.45f, sh.dockOffsetY * dp * 0.45f)
-
-            val origR = minOf(box.height() / 2f, 30f * dp * 0.45f)
-            Looks.style(lens, Surface.DOCK, dp * 0.45f, origR, night = night, st = st)
-            if (st.cornerDp >= 0) {
-                lens.cornerRadius = minOf(st.cornerDp * dp * 0.45f, minOf(box.width(), box.height()) / 2f)
+            val k = map.k
+            val cy = (DOCK_ICON_CENTRE - 2150f) * k
+            val icon = Phone.ICON * k
+            val pad = sh.dockPad * map.dp
+            // As LauncherDock: full width less 24 dp, hugging the icon row by the pad. The X / Y offsets are not
+            // shown: they are relative to Nubia's real icon row, which this mock does not reproduce.
+            val dockW = (width - 24f * map.dp) * (sh.dockWidth / 100f)
+            box.set((width - dockW) / 2f, cy - icon / 2f - pad, (width + dockW) / 2f, cy + icon / 2f + pad)
+            if (st.enabled) {
+                val origR = minOf(box.height() / 2f, 30f * map.dp)
+                Looks.style(lens, Surface.DOCK, map.dp, origR, night = night, st = st)
+                if (st.cornerDp >= 0) lens.cornerRadius = minOf(st.cornerDp * map.dp, minOf(box.width(), box.height()) / 2f)
+                lens.blurRadiusOverride = st.blurPx(Looks.FOLDER_PREBLUR_PX * k)
+                lens.draw(c, this, wallpaperOnly, box)
             }
-            lens.blurRadiusOverride = st.blurPx(Looks.FOLDER_PREBLUR_PX * 0.42f)
-            // Always preview the glass dock bar in DockPreview so tweaking its sliders gives instant feedback.
-            lens.draw(c, this, scene, box)
-
-            val count = 4
-            val innerSpan = dockW * 0.80f
-            val step = innerSpan / count
-            val startX = (w - innerSpan) / 2f + (step - iconSide) / 2f
-            for (i in 0 until count) {
-                val x = startX + i * step
-                icon.color = APP_COLOURS[i]
-                c.drawRoundRect(x, cy - iconSide / 2f, x + iconSide, cy + iconSide / 2f, iconSide * 0.26f, iconSide * 0.26f, icon)
+            val list = icons()
+            for (i in 0 until 4) {
+                val cx = Phone.CELL * i + Phone.CELL / 2
+                drawIcon(c, list.at(i), RectF(cx * k - icon / 2, cy - icon / 2, cx * k + icon / 2, cy + icon / 2), paint)
             }
         }
     }
+
+    private companion object {
+        const val DOCK_ICON_CENTRE = 2440f
+    }
 }
 
+/** Notification shade, control centre or widget board over the home screen, drawn in one view. */
 @SuppressLint("ViewConstructor")
 internal class PanelPreview(
     context: Context,
     private val surface: Surface,
     private val style: () -> GlassStyle,
+    private val shapes: () -> Shapes,
     private val wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
+    private val icons: () -> List<PreviewIcon>,
 ) : View(context) {
     private val skin = GlassSkin()
     private val window = RenderNode("preview window blur")
@@ -524,26 +627,31 @@ internal class PanelPreview(
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val label = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
-    private val design = when (surface) {
-        Surface.CONTROL_CENTER -> RectF(60f, 20f, 1156f, 912f)
-        Surface.NOTIFICATION -> RectF(22f, 10f, 1194f, 690f)
-        else -> RectF(22f, 10f, 1194f, 600f)
-    }
-    private var k = 1f
-    private var ox = 0f
-    private var oy = 0f
+    private val map = PhoneMap()
+    private val k get() = map.k
 
     init { roundOff(this, 20f) }
 
     override fun onDraw(c: Canvas) {
         if (width == 0 || height == 0 || !c.isHardwareAccelerated) return
-        k = minOf(width / design.width(), height / design.height())
-        ox = (width - design.width() * k) / 2 - design.left * k
-        oy = (height - design.height() * k) / 2 - design.top * k
+        map.fit(width, height, when (surface) { Surface.WIDGET_BOARD -> 1000f; Surface.VOLUME -> 1300f; else -> 900f })
         val st = style()
         val night = nightMode()
         val board = surface == Surface.WIDGET_BOARD
         val amount = if (st.enabled) st.blur / 100f else 1f
+        if (surface == Surface.VOLUME) {
+            // The flyout has no window blur: the home screen stays sharp, its panels blur it themselves
+            // (Nubia's full panel radius x Blur, the control centre's Dim), as in SystemUiPanels.drawVolumeLens.
+            record(window, 0f, 1f, 0f)
+            c.drawRenderNode(window)
+            record(card, if (st.enabled) Looks.NUBIA_BLUR_PX * amount * k else Looks.NUBIA_BLUR_PX * k, 1f, 0f,
+                if (st.enabled) Looks.volumeVeil(st, night) else 0)
+            c.save()
+            c.translate(0f, map.oy)
+            volume(c, st)
+            c.restore()
+            return
+        }
         val windowPx = when {
             board -> if (st.enabled) BOARD_BLUR_PX * amount else BOARD_BLUR_PX
             st.enabled -> Looks.NUBIA_BLUR_PX * Looks.PANEL_BLUR_SCALE * amount
@@ -551,17 +659,20 @@ internal class PanelPreview(
         }
         val dim = when {
             !st.enabled -> 0f
-            board -> Looks.backdropDim(surface, st)
+            board -> Looks.backdropDim(surface, st, night)
             else -> Looks.panelDim(surface, st)
         }
         record(window, windowPx * k, 1f, dim)
         c.drawRenderNode(window)
         if (!board) {
-            record(card, Looks.PANEL_CARD_BLUR_PX * amount * k, if (amount > 0f) Looks.panelSaturation(st) else 1f, dim)
+            // Cards and tiles show the background's own blur and dim, unless set apart on the part's page (as on the phone).
+            val sh = shapes()
+            record(card, windowPx * k * (if (st.enabled) sh.cardBlurFactor(surface) else 1f),
+                if (amount > 0f) Looks.panelSaturation(st) else 1f, (dim * sh.cardDimFactor(surface)).coerceIn(0f, 1f))
             if (!st.enabled) c.drawColor(if (night) 0xB0101012.toInt() else 0x8AD8D8DC.toInt())
         }
         c.save()
-        c.translate(ox, oy)
+        c.translate(0f, map.oy)
         when (surface) {
             Surface.CONTROL_CENTER -> controlCentre(c, st)
             Surface.NOTIFICATION -> shade(c, st)
@@ -570,7 +681,8 @@ internal class PanelPreview(
         c.restore()
     }
 
-    private fun record(node: RenderNode, radiusPx: Float, saturation: Float, dim: Float) {
+    /** The home screen behind the panel (wallpaper and apps), blurred and dimmed like the panel's window. */
+    private fun record(node: RenderNode, radiusPx: Float, saturation: Float, dim: Float, veil: Int = 0) {
         node.setPosition(0, 0, width, height)
         val colour = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(saturation) }))
         node.setRenderEffect(if (radiusPx >= 0.5f)
@@ -578,74 +690,135 @@ internal class PanelPreview(
         else colour)
         val c = node.beginRecording()
         try {
-            drawHomeScene(c, width.toFloat(), height.toFloat(), wallpaper(), fill)
+            drawWallpaper(c, map, wallpaper(), fill)
+            // The volume flyout is shown over the wallpaper alone (user: no launcher icons in that preview).
+            if (surface != Surface.VOLUME) {
+                val list = icons()
+                for (row in 0..4) for (col in 0 until 4) drawApp(c, map, list.at(row * 4 + col), col, row, fill, label = false)
+            }
             c.drawColor(Color.argb((dim * 255).toInt(), 0, 0, 0))
+            if (veil != 0) c.drawColor(veil)
         } finally {
             node.endRecording()
         }
     }
 
+    private fun header(c: Canvas, st: GlassStyle) {
+        text(c, st, Now.time(context), 110f, 250f, 150f, bold = false, forceWhite = true)
+        text(c, st, Now.date(), 112f, 345f, 52f, forceWhite = true)
+    }
+
     private fun controlCentre(c: Canvas, st: GlassStyle) {
-        glass(c, st, RectF(97f, 48f, 552f, 440f), 64f)
-        album(c, 130f, 81f)
-        text(c, st, "Centuries", 130f, 284f, 52f)
-        for (x in floatArrayOf(176f, 324f, 472f)) glyph(c, st, x, 372f)
+        header(c, st)
+        // Player.
+        glass(c, st, RectF(97f, 420f, 552f, 810f), 64f)
+        art(c, 130f, 452f, 140f)
+        for ((i, g) in listOf(Glyphs.PREV, Glyphs.PLAY, Glyphs.NEXT).withIndex()) glyph(c, st, g, 176f + i * 148f, 740f, 70f)
+        // Brightness and volume.
         for ((i, x) in floatArrayOf(664f, 948f).withIndex()) {
-            val track = RectF(x, 48f, x + 171, 440f)
-            glass(c, st, track, 52f)
-            val r = tileRadius(st, track, 52f) * k
+            val track = RectF(x, 420f, x + 171, 810f)
+            glass(c, st, track, 86f)
+            val r = tileRadius(st, track, 86f) * k
             path.reset()
-            path.addRoundRect(x * k, 48 * k, (x + 171) * k, 440 * k, r, r, Path.Direction.CW)
+            path.addRoundRect(x * k, 420 * k, (x + 171) * k, 810 * k, r, r, Path.Direction.CW)
             c.save()
             c.clipPath(path)
             fill.color = Color.WHITE
-            c.drawRect(x * k, (if (i == 0) 270 else 330) * k, (x + 171) * k, 440 * k, fill)
+            c.drawRect(x * k, (if (i == 0) 630 else 730) * k, (x + 171) * k, 810 * k, fill)
             c.restore()
+            fill.color = if (i == 0) NUBIA_BLUE else 0xFF3A3A3E.toInt()
+            Glyphs.draw(c, if (i == 0) Glyphs.SUN else Glyphs.VOLUME, (x + 85) * k, 720 * k, 70 * k, fill)
         }
-        for ((i, x) in floatArrayOf(97f, 664f).withIndex()) {
-            val on = i == 0
-            glass(c, st, RectF(x, 490f, x + 455, 661f), 52f, on)
-            glyph(c, st, x + 82, 575f, on)
-            text(c, st, if (on) "Wi-Fi" else "Hotspot", x + 140, 592f, 52f, on = on)
+        // Wide tiles.
+        val wide = listOf(Triple(Glyphs.WIFI, "WLAN", true), Triple(Glyphs.BLUETOOTH, L("Bluetooth"), true))
+        for ((i, t) in wide.withIndex()) {
+            val x = if (i == 0) 97f else 664f
+            glass(c, st, RectF(x, 860f, x + 455, 1030f), 85f, t.third)
+            glyph(c, st, t.first, x + 82, 945f, 72f, t.third)
+            text(c, st, t.second, x + 150, 965f, 54f, on = t.third)
         }
-        for (i in 0 until 4) {
-            val x = 97f + i * 284
-            glass(c, st, RectF(x, 711f, x + 171, 882f), 56f, i == 0)
-            glyph(c, st, x + 85, 796f, i == 0)
+        // Round buttons with labels.
+        val round = listOf(Glyphs.AIRPLANE to false, Glyphs.MOON to false, Glyphs.FLASHLIGHT to false, Glyphs.LOCATION to true,
+            Glyphs.ROTATE to false, Glyphs.WIFI to false, Glyphs.BLUETOOTH to false, Glyphs.SUN to false)
+        for ((i, b) in round.withIndex()) {
+            val x = 97f + (i % 4) * 284
+            val y = 1090f + (i / 4) * 290
+            glass(c, st, RectF(x, y, x + 171, y + 171), 85.5f, b.second)
+            glyph(c, st, b.first, x + 85.5f, y + 85.5f, 70f, b.second)
         }
     }
 
+    /** The volume flyout as Nubia lays it out: music button on the left, slider panel and ringer button on the right. */
+    private fun volume(c: Canvas, st: GlassStyle) {
+        glass(c, st, RectF(60f, 840f, 208f, 988f), 74f)
+        accent(c, Glyphs.NOTE, 134f, 914f, 64f)
+        glass(c, st, RectF(968f, 848f, 1160f, 1640f), 96f)
+        val bar = RectF(1016f * k, 900f * k, 1112f * k, 1440f * k)
+        val level = RectF(bar.left, 1200f * k, bar.right, bar.bottom)
+        val radii = GlassSkin.uniform(bar.width() / 2f)
+        if (st.enabled) {
+            val spec = Looks.specular(Surface.CONTROL_CENTER) * st.glow
+            skin.drawPanel(c, bar, radii, if (Looks.dark(nightMode())) Looks.VOLUME_GROOVE_NIGHT else Looks.VOLUME_GROOVE_DAY,
+                0.5f * spec, map.dp, st)
+            skin.drawPanel(c, level, radii, NUBIA_BLUE and 0x00FFFFFF or (Looks.VOLUME_FILL_ALPHA shl 24), spec, map.dp, st)
+        } else {
+            fill.color = 0x40000000
+            c.drawRoundRect(bar, radii[0], radii[0], fill)
+            fill.color = NUBIA_BLUE
+            c.drawRoundRect(level, radii[0], radii[0], fill)
+        }
+        accent(c, Glyphs.VOLUME, 1064f, 1540f, 70f)
+        glass(c, st, RectF(968f, 1660f, 1160f, 1852f), 96f)
+        accent(c, Glyphs.BELL, 1064f, 1756f, 70f)
+    }
+
+    /** Nubia's flyout glyphs are tinted in its accent blue, on light and dark glass alike. */
+    private fun accent(c: Canvas, data: String, x: Float, y: Float, size: Float) {
+        fill.color = NUBIA_BLUE
+        Glyphs.draw(c, data, x * k, y * k, size * k, fill)
+    }
+
     private fun shade(c: Canvas, st: GlassStyle) {
-        glass(c, st, RectF(52f, 40f, 1164f, 332f), 40f)
-        album(c, 88f, 76f)
-        text(c, st, "Centuries", 298f, 150f, 64f)
-        for (x in floatArrayOf(388f, 600f, 812f)) glyph(c, st, x, 262f)
-        for ((i, top) in floatArrayOf(360f, 524f).withIndex()) {
-            glass(c, st, RectF(52f, top, 1164f, top + 136), 40f)
-            fill.color = APP_COLOURS[i]
-            c.drawRoundRect(88 * k, (top + 42) * k, 140 * k, (top + 94) * k, 14 * k, 14 * k, fill)
-            text(c, st, if (i == 0) "See you at eight" else "Design review at 14:00", 172f, top + 88, 56f)
+        header(c, st)
+        glass(c, st, RectF(52f, 420f, 1164f, 720f), 40f)
+        art(c, 92f, 460f, 150f)
+        for ((i, g) in listOf(Glyphs.PREV, Glyphs.PLAY, Glyphs.NEXT).withIndex()) glyph(c, st, g, 420f + i * 210f, 640f, 72f)
+        val list = icons()
+        for (i in 0 until 3) {
+            val top = 760f + i * 220f
+            glass(c, st, RectF(52f, top, 1164f, top + 190), 40f)
+            val app = list.at(i)
+            drawIcon(c, app, RectF(92 * k, (top + 35) * k, 212 * k, (top + 155) * k), fill)
+            text(c, st, app?.label ?: "", 250f, top + 82, 50f)
+            text(c, st, Now.time(context), 250f, top + 145, 42f, bold = false, alpha = 0xB0)
         }
     }
 
     private fun board(c: Canvas, st: GlassStyle) {
-        glass(c, st, RectF(52f, 40f, 1164f, 240f), 52f)
-        for (i in 0 until 5) {
-            fill.color = APP_COLOURS[i]
-            val x = 120f + i * 210
-            c.drawRoundRect(x * k, 80 * k, (x + 120) * k, 200 * k, 30 * k, 30 * k, fill)
+        val list = icons()
+        glass(c, st, RectF(52f, 300f, 1164f, 620f), 52f)
+        for (i in 0 until 4) {
+            val cx = 52f + (1112f / 4) * (i + 0.5f)
+            drawIcon(c, list.at(i), RectF((cx - 70) * k, 350 * k, (cx + 70) * k, 490 * k), fill)
+            text(c, st, (list.at(i)?.label ?: "").take(6), cx, 570f, 40f, centre = true, bold = false)
         }
-        glass(c, st, RectF(52f, 280f, 588f, 570f), 52f)
-        glass(c, st, RectF(628f, 280f, 1164f, 570f), 52f)
-        text(c, st, "6,859", 100f, 410f, 96f)
-        text(c, st, "Steps", 100f, 490f, 52f)
-        text(c, st, "5 °C", 676f, 410f, 96f)
-        text(c, st, "Cloudy", 676f, 490f, 52f)
+        glass(c, st, RectF(52f, 660f, 588f, 1000f), 52f)
+        glass(c, st, RectF(628f, 660f, 1164f, 1000f), 52f)
+        text(c, st, "${Now.battery(context)}%", 100f, 830f, 110f)
+        text(c, st, L("Battery"), 100f, 930f, 50f, bold = false)
+        text(c, st, java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH).toString(), 676f, 830f, 110f)
+        text(c, st, Now.date().take(12), 676f, 930f, 50f, bold = false)
+        glass(c, st, RectF(52f, 1040f, 1164f, 1380f), 52f)
+        for (i in 0 until 2) {
+            val top = 1080f + i * 140f
+            drawIcon(c, list.at(4 + i), RectF(100 * k, top * k, 210 * k, (top + 110) * k), fill)
+            text(c, st, list.at(4 + i)?.label ?: "", 250f, top + 72, 48f)
+        }
     }
 
     private fun tileRadius(st: GlassStyle, box: RectF, default: Float): Float =
         if ((surface != Surface.CONTROL_CENTER && surface != Surface.NOTIFICATION) || st.cornerDp < 0) default
-        else GlassSkin.tileCorner(st.cornerDp * SCREEN_DENSITY, box.width(), box.height())
+        else GlassSkin.tileCorner(st.cornerDp * Phone.DENSITY, box.width(), box.height())
 
     private fun glass(c: Canvas, st: GlassStyle, box: RectF, design: Float, on: Boolean = false) {
         val radius = tileRadius(st, box, design)
@@ -661,20 +834,21 @@ internal class PanelPreview(
             return
         }
         val radii = GlassSkin.uniform(radius * k)
+        // The volume flyout shares the control centre's material.
+        val surface = if (surface == Surface.VOLUME) Surface.CONTROL_CENTER else surface
         val strength = Looks.specular(surface) * st.glow
-        val density = SCREEN_DENSITY * k
         if (surface == Surface.WIDGET_BOARD) {
-            skin.draw(c, r, radii, Looks.body(surface, st, night), strength, density, st)
+            skin.draw(c, r, radii, Looks.body(surface, st, night), strength, map.dp, st)
             return
         }
         path.reset()
         path.addRoundRect(r, radius * k, radius * k, Path.Direction.CW)
         c.save()
         c.clipPath(path)
-        c.translate(-ox, -oy)
+        c.translate(0f, -map.oy)
         c.drawRenderNode(card)
         c.restore()
-        skin.drawPanel(c, r, radii, Looks.panelBody(surface, st, night, if (on) NUBIA_BLUE else null), strength, density, st)
+        skin.drawPanel(c, r, radii, Looks.panelBody(surface, st, night, if (on) NUBIA_BLUE else null), strength, map.dp, st)
     }
 
     private fun ink(st: GlassStyle, on: Boolean): Int {
@@ -682,25 +856,30 @@ internal class PanelPreview(
         return if (whiteText) Color.WHITE else 0xFF202024.toInt()
     }
 
-    private fun text(c: Canvas, st: GlassStyle, s: String, x: Float, y: Float, size: Float, on: Boolean = false) {
-        label.color = ink(st, on)
+    private fun text(c: Canvas, st: GlassStyle, s: String, x: Float, y: Float, size: Float, on: Boolean = false,
+                     bold: Boolean = true, forceWhite: Boolean = false, centre: Boolean = false, alpha: Int = 0xFF) {
+        label.color = if (forceWhite) Color.WHITE else ink(st, on)
+        label.alpha = alpha
         label.textSize = size * k
-        label.isFakeBoldText = true
+        label.isFakeBoldText = bold
+        label.textAlign = if (centre) Paint.Align.CENTER else Paint.Align.LEFT
         c.drawText(s, x * k, y * k, label)
     }
 
-    private fun glyph(c: Canvas, st: GlassStyle, x: Float, y: Float, on: Boolean = false) {
+    private fun glyph(c: Canvas, st: GlassStyle, data: String, x: Float, y: Float, size: Float, on: Boolean = false) {
         fill.color = ink(st, on)
-        c.drawCircle(x * k, y * k, 26 * k, fill)
+        Glyphs.draw(c, data, x * k, y * k, size * k, fill)
     }
 
-    private fun album(c: Canvas, x: Float, y: Float) {
-        fill.color = 0xFFE7C9A0.toInt()
-        c.drawRoundRect(x * k, y * k, (x + 138) * k, (y + 138) * k, 30 * k, 30 * k, fill)
+    /** No music playing: Nubia's grey album square with a note. */
+    private fun art(c: Canvas, x: Float, y: Float, side: Float) {
+        fill.color = 0xFFDADADF.toInt()
+        c.drawRoundRect(x * k, y * k, (x + side) * k, (y + side) * k, 18 * k, 18 * k, fill)
+        fill.color = 0xFF55555A.toInt()
+        Glyphs.draw(c, Glyphs.NOTE, (x + side / 2) * k, (y + side / 2) * k, side * 0.55f * k, fill)
     }
 
     private companion object {
-        const val SCREEN_DENSITY = 442 / 160f
         const val BOARD_BLUR_PX = 100f
         val NUBIA_BLUE = 0xFF008CE6.toInt()
     }

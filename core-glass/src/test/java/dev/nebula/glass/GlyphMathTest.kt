@@ -141,4 +141,40 @@ class GlyphMathTest {
         assertEquals(IconRender.CLEAR_DARK, IconStyle(IconAppearance.CLEAR).render(night = true))
         assertNull(IconSourceRef.fromJson(org.json.JSONObject().put("id", "../evil")))
     }
+
+    @Test
+    fun `a foreground layer that carries its own plate is analysed as a flat icon`() {
+        // Hevy / Taobao: the adaptive foreground is the whole icon, background included.
+        val whole = icon(0xFF000000.toInt(), 0xFFFFFFFF.toInt())
+        assertTrue(GlyphMath.platedLayer(whole, n, n))
+        val g = GlyphMath.analyse(whole, whole, n, n, separate = true)
+        assertTrue(g.hasPlate)
+        assertEquals(0, alphaAt(g.pixels, 3, 3))
+        assertEquals(255, alphaAt(g.pixels, n / 2, n / 2))
+        // White glyph on a black plate stays white in Dark (no flip).
+        assertEquals(0xFFFFFF, GlyphMath.darkGlyph(g)[(n / 2) * n + n / 2] and 0xFFFFFF)
+    }
+
+    @Test
+    fun `a real foreground glyph stays a layer`() {
+        val disc = IntArray(n * n) { i ->
+            val dx = i % n - n / 2; val dy = i / n - n / 2
+            if (dx * dx + dy * dy <= 28 * 28) 0xFF1E88E5.toInt() else 0
+        }
+        assertTrue(!GlyphMath.platedLayer(disc, n, n))
+        assertEquals(GlyphMath.Kind.LAYERED, GlyphMath.analyse(icon(0xFFFFFFFF.toInt(), 0xFF1E88E5.toInt(), r = 28), disc, n, n, true).kind)
+    }
+
+    @Test
+    fun `a white plate icon is separated, not dimmed`() {
+        val g = GlyphMath.analyse(icon(0xFFFFFFFF.toInt(), 0xFF1E88E5.toInt()), null, n, n, separate = true)
+        assertTrue(g.kind != GlyphMath.Kind.FULL)
+        assertEquals(0, alphaAt(g.pixels, 3, 3))
+    }
+
+    @Test
+    fun `near-black multi-colour ink is lifted in Dark`() {
+        val g = GlyphMath.ofLayer(IntArray(n * n) { 0xFF101418.toInt() }, 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt())
+        assertTrue(GlyphMath.luminance(GlyphMath.darkGlyph(g)[0]) > 0.7f)
+    }
 }
