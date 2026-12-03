@@ -2,13 +2,13 @@
 
 ## Projects in this repository
 
-This repository holds three apps for NebulaAIOS on ZTE / nubia phones. Each has its own branch.
+This repository holds three apps for NebulaAIOS on ZTE / nubia phones (Possibly work on RedMagic phones, not tested). Each has its own branch.
 
 | Branch | App | What it does | Needs | Latest |
 | --- | --- | --- | --- | --- |
 | [`master`](https://github.com/nathanatgit/ThemePorter/tree/master) (this page) | **Nebula Theme Porter** | Builds a `.zmtp` theme from an icon pack or a MIUI / HyperOS theme. You apply it in the Themes app. | Nothing: no root | [v1.4](https://github.com/nathanatgit/ThemePorter/releases/tag/v1.4) |
 | [`nebula-theme-studio`](https://github.com/nathanatgit/ThemePorter/tree/nebula-theme-studio) | **Nebula Theme Studio** (星云Studio) | Reshapes the live interface: Liquid Glass on the launcher, lock screen, notifications, control centre and volume panel, plus iOS-style icons (Default / Dark / Clear / Tinted) drawn by the launcher. | Root + Vector / LSPosed | [v1.1.0](https://github.com/nathanatgit/ThemePorter/releases/tag/v1.1.0) |
-| [`nebula-colorize`](https://github.com/nathanatgit/ThemePorter/tree/nebula-colorize) | **nebulaColorize** | The first Liquid Glass module, now replaced by Nebula Theme Studio. Kept for reference. | Root + Vector | [v0.2.0](https://github.com/nathanatgit/ThemePorter/releases/tag/nebulaColorize-v0.2.0) |
+| [`nebula-colorize`](https://github.com/nathanatgit/ThemePorter/tree/nebula-colorize) | **nebulaColorize** | The first Liquid Glass module, now replaced by Nebula Theme Studio. Kept for reference. | Root + Vector / LSPosed | [v0.2.0](https://github.com/nathanatgit/ThemePorter/releases/tag/nebulaColorize-v0.2.0) |
 
 **Which one should I use?** Without root, use Theme Porter (this branch). With root and Vector / LSPosed, use **Nebula Theme Studio**. It also takes icon packs and `.mtz` themes as icon sources, and Studio backups can import nebulaColorize settings.
 
