@@ -26,3 +26,5 @@ docs/*
 !docs/release-notes/
 !docs/todo.txt
 !docs/tools/
+# README images only (redacted, resized); personal captures stay in docs/screenshots/
+!docs/images/
