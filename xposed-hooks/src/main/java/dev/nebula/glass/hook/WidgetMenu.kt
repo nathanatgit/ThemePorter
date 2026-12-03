@@ -298,6 +298,23 @@ object WidgetMenu {
             draft = draft.copy(innerCorner = cornerOut(it)); preview()
         }
 
+        // Text colour (content and title): follow the Home widgets setting, or this widget's own.
+        body.addView(caption(L("Text colour")))
+        val inkValues = intArrayOf(WidgetTweak.INK_FOLLOW, sh.INK_AUTO, sh.INK_LABELS, sh.INK_WHITE, sh.INK_BLACK)
+        val inks = RadioGroup(themed).apply { orientation = RadioGroup.HORIZONTAL }
+        val inkIds = IntArray(inkValues.size)
+        for ((i, n) in listOf(L("Default"), L("Auto"), L("Like app labels"), L("White text"), L("Black text")).withIndex()) {
+            val b = RadioButton(themed).apply { text = n; this.id = View.generateViewId(); setPadding(0, 0, px(10), 0) }
+            inkIds[i] = b.id
+            inks.addView(b)
+        }
+        inks.check(inkIds[inkValues.indexOf(draft.ink).coerceAtLeast(0)])
+        inks.setOnCheckedChangeListener { _, checked ->
+            val i = inkIds.indexOf(checked)
+            if (i >= 0) { draft = draft.copy(ink = inkValues[i]); preview() }
+        }
+        body.addView(android.widget.HorizontalScrollView(themed).apply { isHorizontalScrollBarEnabled = false; addView(inks) })
+
         var saved = false
         val dialog = AlertDialog.Builder(themed)
             .setTitle(widgets.titleText(host).ifEmpty { L("Widget settings") })
@@ -324,6 +341,7 @@ object WidgetMenu {
                 glass.isChecked = true
                 followCorner.isChecked = true
                 innerCorner.progress = 0
+                inks.check(inkIds[0])
                 draft = WidgetTweak()
                 preview()
             }

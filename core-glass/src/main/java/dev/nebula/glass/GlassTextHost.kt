@@ -26,6 +26,8 @@ class GlassTextHost {
         style: GlassStyle,
         neutral: Boolean = false,
         filterTint: Int? = null,
+        /** Dark mode on the home screen: dark glass glyphs (white rim kept), like the dark panels. */
+        night: Boolean = false,
     ): Boolean {
         val layout = tv.layout ?: return false
         if (layout.lineCount < 1 || tv.width <= 0) return false
@@ -42,15 +44,27 @@ class GlassTextHost {
         gt.refractPx = null
         val baseColor = when {
             filterTint != null && !style.tinted -> filterTint
+            night -> NIGHT_BODY
             neutral -> Color.WHITE
             else -> tv.currentTextColor
         }
-        val body = gt.tuneFor(size, baseColor, luma, style.glow, style.refraction, style.dispersion, style.vibrancy)
+        var body = gt.tuneFor(size, baseColor, luma, style.glow, style.refraction, style.dispersion, style.vibrancy)
+        if (night) {
+            // A bright hairline on a dark slab reads as stamped metal (浮雕): on dark glass the rim is soft and the
+            // body lets more of the wallpaper through. Over a light wallpaper (dark clock text) a half-clear dark body
+            // came out flat mid-grey with a white rim on the lit edges only, stamped metal again (user report): there
+            // the body is a deeper charcoal and the white rim nearly gone, the glass read from refraction alone.
+            val onLight = luma > 0.5f
+            gt.specStrength *= if (onLight) LIGHT_BACK_SPEC else NIGHT_SPEC
+            val share = if (onLight) LIGHT_BACK_BODY_SHARE else NIGHT_BODY_SHARE
+            body = Color.argb((Color.alpha(body) * share).toInt().coerceAtMost(255), Color.red(body), Color.green(body), Color.blue(body))
+        }
         val p = plain(tv, neutral)
         gt.setText(layout.text, p)
         // Never draw a stale SDF from an earlier font size while resizing a text box: let live vector text draw at 120 fps until ready.
         if (!gt.hasText(layout.text, p)) return false
         val colour = when {
+            night && style.tinted -> Looks.toned(style.color, 0f, 0.08f)
             !style.tinted || size >= SMALL_TINT_PX -> style.color
             Color.luminance(baseColor or 0xFF000000.toInt()) > 0.5f -> Looks.toned(style.color, 0.78f, 1f)
             else -> Looks.toned(style.color, 0f, 0.08f)
@@ -178,6 +192,14 @@ class GlassTextHost {
     companion object {
         private const val TAG = "NebulaGlass"
         private const val SMALL_TINT_PX = 100f
+        /** Glyph body colour in dark mode (iOS dark material grey); its alpha is scaled by the body share. */
+        private const val NIGHT_BODY = 0xF01C1C1E.toInt()
+        /** Dark mode: specular (rim + hairline) share, and body opacity share. */
+        private const val NIGHT_SPEC = 0.35f
+        private const val NIGHT_BODY_SHARE = 0.8f
+        /** Dark glass over a light wallpaper: almost no white rim, and a body dark enough to read as dark text. */
+        private const val LIGHT_BACK_SPEC = 0.08f
+        private const val LIGHT_BACK_BODY_SHARE = 1.2f
         private const val AREA_PAD = 8
         private const val BLUR_PX = 20f
 

@@ -58,7 +58,12 @@ class LauncherClock : IXposedHookLoadPackage {
                     try {
                         if (!isTarget(tv)) return
                         val canvas = p.args[0] as Canvas
-                        if (glass.draw(tv, canvas, source(tv), style)) p.result = null
+                        val nightMode = (tv.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+                        // Neutral: the glass body starts from white, not Nubia's text colour (grey glass ringed by the
+                        // white hairline read as stamped metal, 浮雕). When Nubia picks dark text (a light wallpaper),
+                        // the digits are dark glass instead, as in dark mode (user preference).
+                        val darkText = android.graphics.Color.luminance(tv.currentTextColor or 0xFF000000.toInt()) < 0.5f
+                        if (glass.draw(tv, canvas, source(tv), style, neutral = true, night = nightMode || darkText)) p.result = null
                         tv.getLocationOnScreen(loc)
                         live[tv] = pack(loc)
                     } catch (t: Throwable) { Log.e(TAG, "clock widget", t) }

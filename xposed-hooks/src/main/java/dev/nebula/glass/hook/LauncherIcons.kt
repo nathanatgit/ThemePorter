@@ -79,6 +79,11 @@ class LauncherIcons : IXposedHookLoadPackage {
     /** Editor asked for while the home screen was not in front ([ACTION_EDIT] / [ACTION_EDIT_DOCK]); opened on resume. */
     private var pendingEditor: String? = null
     private var dockEditor: DockEditor? = null
+    private var shapeEditor: ShapeEditor? = null
+
+    /** Whether any of the home-screen editors is open (only one at a time). */
+    private fun editing() = editor?.isAttachedToWindow == true || dockEditor?.isAttachedToWindow == true ||
+        shapeEditor?.isAttachedToWindow == true
     private var editor: IconEditor? = null
 
     /** The drawable whose glass plate the current BubbleTextView.onDraw already painted. */
@@ -197,7 +202,38 @@ class LauncherIcons : IXposedHookLoadPackage {
         })
         hookOptionsMenu(cl)
         hookEditMenu(cl)
+        hookRecents(cl)
         Log.i(TAG, "icon hooks installed")
+    }
+
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    /**
+     * Recents: TaskIconCache.getCacheEntry(Task) builds each task's icon (a FastBitmapDrawable) on a background
+     * thread, cached per task. Recording which app owns its bitmap lets the styled draw above restyle it, so the
+     * recents cards show the same icons as the home screen. Runs on cache hits too, so restyles follow edits.
+     */
+    private fun hookRecents(cl: ClassLoader) {
+        val cache = XposedHelpers.findClassIfExists("com.android.quickstep.TaskIconCache", cl) ?: run {
+            Log.w(TAG, "icons: TaskIconCache not found (recents keep stock icons)"); return
+        }
+        val m = cache.declaredMethods.firstOrNull { it.name == "getCacheEntry" && it.parameterTypes.size == 1 } ?: run {
+            Log.w(TAG, "icons: TaskIconCache.getCacheEntry not found"); return
+        }
+        XposedBridge.hookMethod(m, object : XC_MethodHook() {
+            override fun afterHookedMethod(p: MethodHookParam) {
+                guard {
+                    val entry = p.result ?: return@guard
+                    val icon = entry.javaClass.getMethod("getIcon").invoke(entry) ?: return@guard
+                    val task = p.args[0] ?: return@guard
+                    val key = task.javaClass.getField("key").get(task) ?: return@guard
+                    val cn = key.javaClass.getMethod("getComponent").invoke(key) as? ComponentName ?: return@guard
+                    val bmp = bitmapOf(icon) ?: return@guard
+                    mainHandler.post { guard { if (!owners.containsKey(bmp)) owners[bmp] = cn } }
+                }
+            }
+        })
+        Log.i(TAG, "icons: recents hook on ${cache.simpleName}.${m.name}")
     }
 
     // ---- Which app is this bitmap? ----
@@ -490,7 +526,8 @@ class LauncherIcons : IXposedHookLoadPackage {
                     if (a != null && a.hasWindowFocus()) openByAction(a, action) else pendingEditor = action
                 }
             }
-        }, IntentFilter(ACTION_EDIT).apply { addAction(ACTION_EDIT_DOCK) }, GlassSettings.PERMISSION, null, Context.RECEIVER_EXPORTED)
+        }, IntentFilter(ACTION_EDIT).apply { addAction(ACTION_EDIT_DOCK); addAction(GlassSettings.ACTION_EDIT_SHAPES) },
+            GlassSettings.PERMISSION, null, Context.RECEIVER_EXPORTED)
     }
 
     private fun backdrop(context: Context): WallpaperBackdrop =
@@ -527,6 +564,56 @@ class LauncherIcons : IXposedHookLoadPackage {
             IconEditor.menuButtonIcon(menu.context, color, settings.compoundDrawables[1])) { a -> openEditor(a) }
         editButton(menu, bar, settings, iconSize, DOCK_BUTTON, "Dock", "Dock panel",
             dockButtonIcon(menu.context, color)) { a -> openDockEditor(a) }
+        editButton(menu, bar, settings, iconSize, SHAPES_BUTTON, "Shapes", "Folder and widget shapes",
+            ShapeEditor.menuIcon(menu.context, color)) { a -> openShapeEditor(a) }
+        makeBarScrollable(bar)
+    }
+
+    /**
+     * With our three buttons the bar holds seven, squeezed to fit (user report: too crowded). Wraps Nubia's bar
+     * (`home_menu`, alone in a FrameLayout, so nothing is laid out relative to it) in a horizontal scroller and gives
+     * each button an equal cell of [BAR_VISIBLE_CELLS] per screen width, so the cut-off last one shows it scrolls.
+     */
+    private fun makeBarScrollable(bar: android.widget.LinearLayout) {
+        val parent = bar.parent as? ViewGroup ?: return
+        val scroller = parent as? android.widget.HorizontalScrollView
+        if (scroller == null) {
+            if (parent !is android.widget.FrameLayout) return
+            val lp = bar.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+            val index = parent.indexOfChild(bar)
+            val wrap = android.widget.HorizontalScrollView(bar.context).apply {
+                tag = BAR_SCROLLER
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                clipToPadding = false
+                clipChildren = false
+                // The bar's side margins become padding, so buttons scroll out to the screen edges.
+                setPadding(lp.leftMargin, 0, lp.rightMargin, 0)
+            }
+            val wrapLp = android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, lp.height).apply {
+                topMargin = lp.topMargin
+                bottomMargin = lp.bottomMargin
+                gravity = (lp as? android.widget.FrameLayout.LayoutParams)?.gravity ?: android.view.Gravity.NO_GRAVITY
+            }
+            parent.removeViewAt(index)
+            wrap.addView(bar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, lp.height))
+            parent.addView(wrap, index, wrapLp)
+        }
+        val sc = bar.parent as? View ?: return
+        val outer = sc.parent as? View
+        val visible = bar.resources.displayMetrics.widthPixels - sc.paddingLeft - sc.paddingRight -
+            (outer?.paddingLeft ?: 0) - (outer?.paddingRight ?: 0)
+        val cell = (visible / BAR_VISIBLE_CELLS).toInt()
+        for (i in 0 until bar.childCount) {
+            val c = bar.getChildAt(i)
+            val clp = c.layoutParams as? android.widget.LinearLayout.LayoutParams ?: continue
+            if (clp.width == cell && clp.weight == 0f && clp.leftMargin == 0 && clp.rightMargin == 0) continue
+            clp.width = cell
+            clp.weight = 0f
+            clp.leftMargin = 0
+            clp.rightMargin = 0
+            c.layoutParams = clp
+        }
     }
 
     /** One edit-mode bar button, styled like 桌面设置 and placed before it. */
@@ -559,12 +646,21 @@ class LauncherIcons : IXposedHookLoadPackage {
     }
 
     private fun openByAction(a: Activity, action: String) {
-        if (action == ACTION_EDIT_DOCK) openDockEditor(a) else openEditor(a)
+        when (action) {
+            ACTION_EDIT_DOCK -> openDockEditor(a)
+            GlassSettings.ACTION_EDIT_SHAPES -> openShapeEditor(a)
+            else -> openEditor(a)
+        }
     }
 
     private fun openDockEditor(a: Activity) {
-        if (dockEditor?.isAttachedToWindow == true || editor?.isAttachedToWindow == true) return
+        if (editing()) return
         dockEditor = DockEditor.open(a) { dockEditor = null }
+    }
+
+    private fun openShapeEditor(a: Activity) {
+        if (editing()) return
+        shapeEditor = ShapeEditor.open(a) { shapeEditor = null }
     }
 
     /** Edit-mode bar button for the dock editor: Nubia's translucent disc with a dock bar and three dots. */
@@ -635,7 +731,7 @@ class LauncherIcons : IXposedHookLoadPackage {
     }
 
     private fun openEditor(a: Activity) {
-        if (editor?.isAttachedToWindow == true || dockEditor?.isAttachedToWindow == true) return
+        if (editing()) return
         val r = restyler ?: return
         val sample = views.filter { it.isAttachedToWindow && it.isShown }
             .mapNotNull { tv -> componentOf(tv)?.let { cn -> bitmapOf(tv.compoundDrawables[1]!!)?.let { cn to it } } }
@@ -659,6 +755,10 @@ class LauncherIcons : IXposedHookLoadPackage {
         const val ACTION_EDIT = GlassSettings.ACTION_EDIT_ICONS
         private const val EDIT_BUTTON = "nebula.iconsButton"
         private const val DOCK_BUTTON = "nebula.dockButton"
+        private const val SHAPES_BUTTON = "nebula.shapesButton"
+        private const val BAR_SCROLLER = "nebula.barScroller"
+        /** Buttons visible at once in the edit-mode bar; the half one shows that it scrolls. */
+        private const val BAR_VISIBLE_CELLS = 4.5f
         const val ACTION_EDIT_DOCK = GlassSettings.ACTION_EDIT_DOCK
 
         /** Nubia's fake components: the folder "添加" (batch add) tile is `theme.folder.add/theme.folder.add.`. */

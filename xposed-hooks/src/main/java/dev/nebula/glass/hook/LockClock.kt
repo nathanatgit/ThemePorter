@@ -29,6 +29,86 @@ internal object LockClock {
     /** Where the digits' top sits, below the top of the TextView's box. */
     const val TOP_INSET = 8f
 
+    /**
+     * Nubia's one-shot lock <-> AOD morph (`MfvKeyguardFeature.updateClockPropertyNew`): 0 = lock
+     * screen, 1 = the clock block shrunk onto the AOD clock. Nubia places the AOD clock on the
+     * clock TextView's own (stock) digits, so the resized digits are morphed onto those.
+     */
+    @Volatile var aod = 0f
+        private set
+    /** True after the sleep morph ended: Nubia resets the block to the lock size behind the AOD. */
+    @Volatile var parked = false
+        private set
+
+    fun onNubiaMorph(f: Float, wake: Boolean) {
+        if (!wake && f == 0f && aod > 0.9f) { parked = true; aod = 1f; return }
+        parked = false
+        aod = f.coerceIn(0f, 1f)
+    }
+
+    /** The screen woke without Nubia's wake morph (or the user unlocked): back to the lock size. */
+    fun unpark(): Boolean {
+        if (!parked) return false
+        parked = false
+        aod = 0f
+        return true
+    }
+
+    /** Nubia shows the AOD clock, on its stock digit spot, from [ARRIVE] on: the morph is done by then. */
+    const val ARRIVE = 0.6f
+    /** Morph progress: 0 at the lock clock, 1 on Nubia's stock digits (reached at [ARRIVE]). */
+    fun progress(f: Float) = (f / ARRIVE).coerceIn(0f, 1f)
+    /** How much of the glass shows at morph [f]: gone by 45 %, where Nubia's ink takes over. */
+    fun glassWeight(f: Float) = (1f - f / 0.45f).coerceIn(0f, 1f)
+    /** How much of Nubia's own digits show at morph [f]: 40 % to [ARRIVE], where the AOD clock covers them. */
+    fun stockWeight(f: Float) = ((f - 0.4f) / (ARRIVE - 0.4f)).coerceIn(0f, 1f)
+
+    private val morphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /** Nubia's own digits' box in the TextView's canvas, or null without a layout. */
+    private fun stockBox(tv: TextView, text: String): android.graphics.RectF? {
+        val layout = tv.layout ?: return null
+        val r = android.graphics.Rect()
+        tv.paint.getTextBounds(text, 0, text.length, r)
+        if (r.isEmpty) return null
+        val left = tv.compoundPaddingLeft + layout.getLineLeft(0)
+        val base = tv.baseline.toFloat()
+        return android.graphics.RectF(left + r.left, base + r.top, left + r.right, base + r.bottom)
+    }
+
+    /** Nubia's own text draw, at [alpha] of its current colour. */
+    private fun drawStock(tv: TextView, canvas: Canvas, alpha: Float) {
+        val layout = tv.layout ?: return
+        val paint = tv.paint
+        val old = paint.color
+        val c = tv.currentTextColor
+        paint.color = (((c ushr 24) * alpha).toInt().coerceIn(0, 255) shl 24) or (c and 0xFFFFFF)
+        val save = canvas.save()
+        canvas.translate(tv.compoundPaddingLeft.toFloat(), (tv.baseline - layout.getLineBaseline(0)).toFloat())
+        layout.draw(canvas)
+        canvas.restoreToCount(save)
+        paint.color = old
+    }
+
+    /** Glass digits drawn into a fading layer; true when the glass drew. */
+    private inline fun faded(canvas: Canvas, weight: Float, block: () -> Boolean): Boolean {
+        if (weight >= 0.999f) return block()
+        val sc = canvas.saveLayerAlpha(null, (weight * 255).toInt().coerceIn(0, 255))
+        try { return block() } finally { canvas.restoreToCount(sc) }
+    }
+
+    /**
+     * Glass on a clock that is not resized, during the morph: the glass fades out to Nubia's ink
+     * (which Nubia animates to the AOD white). Draws the glass part only; the caller lets the stock
+     * draw run at [stockAlpha].
+     */
+    fun fadeGlass(canvas: Canvas, f: Float, draw: () -> Boolean) {
+        val g = glassWeight(f)
+        if (g > 0f) faded(canvas, g) { draw() }
+    }
+
+    fun stockAlpha(f: Float) = 1f - glassWeight(f)
+
     /** [height] null = Nubia's own clock; [width] the box's width in px. */
     fun set(tv: TextView, height: Float?, boldness: Int, width: Float, gravity: Int = android.view.Gravity.CENTER_HORIZONTAL) {
         // The editor's style thumbnails keep Nubia's own small clock.
@@ -132,6 +212,11 @@ internal object LockClock {
             android.view.Gravity.RIGHT -> tv.width - tv.totalPaddingRight - b.right
             else -> tv.width / 2f
         }
+        val f = aod
+        if (f > 0f && LockEditor.ACTIVITY != activityName(tv)) {
+            drawMorph(tv, canvas, glass, host, filterTint, backdrop, face, shape, text, x, top, f, progress(f))
+            return true
+        }
         if (glass != null && host.drawShape(tv, canvas, backdrop(), glass, face, shape, x, top, neutral = true, filterTint = filterTint)) return true
         // Mid-drag or mid-slide (while the new SDF is baking in the background): draw a translucent
         // frosted body + specular white rim so 120 fps height morphing keeps a Liquid Glass feel!
@@ -161,5 +246,74 @@ internal object LockClock {
         }
         canvas.restoreToCount(save)
         return true
+    }
+
+    private fun activityName(tv: TextView): String? {
+        var c: android.content.Context? = tv.context
+        while (c is android.content.ContextWrapper) { if (c is android.app.Activity) return c.javaClass.name; c = c.baseContext }
+        return null
+    }
+
+    /**
+     * The resized digits at Nubia's morph [f]: moved and scaled from their own box onto Nubia's
+     * stock digits (where the AOD clock lands), glass fading to Nubia's ink, then cross-faded into
+     * Nubia's own digits so the hand-over to the AOD clock is exact.
+     */
+    private fun drawMorph(
+        tv: TextView, canvas: Canvas, glass: GlassStyle?, host: GlassTextHost, filterTint: Int?,
+        backdrop: () -> WallpaperBackdrop, face: ClockFace, shape: ClockFace.Shape, text: String,
+        x: Float, top: Float, f: Float, e: Float,
+    ) {
+        val b = shape.bounds
+        val ox = tv.scrollX + x
+        val oy = tv.scrollY + top
+        val ours = android.graphics.RectF(ox + b.left, oy + b.top, ox + b.right, oy + b.bottom)
+        val stock = stockBox(tv, text)
+        val s = if (stock != null && ours.height() > 0f) 1f + (stock.height() / ours.height() - 1f) * e else 1f
+        val cx = ours.centerX() + ((stock?.centerX() ?: ours.centerX()) - ours.centerX()) * e
+        val cy = ours.centerY() + ((stock?.centerY() ?: ours.centerY()) - ours.centerY()) * e
+        val sw = if (stock != null) stockWeight(f) else 0f
+        val gw = if (glass != null) glassWeight(f) else 0f
+        // Per character: each cell of our digits moves its centre onto the same character of
+        // Nubia's digits (their spacing differs from ours), scaled about its own centre.
+        val ours0 = face.cells(text)
+        val layout = tv.layout
+        val n = text.length
+        val stockCells = if (stock != null && layout != null && layout.getLineEnd(0) >= n) {
+            FloatArray(n + 1) { i -> tv.compoundPaddingLeft + layout.getPrimaryHorizontal(i).let { h -> if (i == n) layout.getLineRight(0) else h } }
+        } else null
+        val hugeTop = -100000f
+        val hugeBottom = 100000f
+        val solidWeight = (1f - sw)
+        val c = tv.currentTextColor
+        for (i in 0 until n) {
+            val l = ox + ours0[i]
+            val r = ox + ours0[i + 1]
+            val oc = (l + r) / 2
+            val target = if (stockCells != null) (stockCells[i] + stockCells[i + 1]) / 2
+                else oc + (cx - ours.centerX())
+            // Width: this cell ends as wide as Nubia's same character; height as Nubia's digits.
+            val sx = if (stockCells != null && r > l) 1f + ((stockCells[i + 1] - stockCells[i]) / (r - l) - 1f) * e else s
+            val save = canvas.save()
+            canvas.translate(oc + (target - oc) * e, cy)
+            canvas.scale(sx, s)
+            canvas.translate(-oc, -ours.centerY())
+            // The cell, open at the outer ends so a glyph's overhang is not cut.
+            canvas.clipRect(if (i == 0) l - 10000f else l, hugeTop, if (i == n - 1) r + 10000f else r, hugeBottom)
+            var glassDrew = false
+            if (glass != null && gw > 0f) {
+                glassDrew = faded(canvas, gw * (1f - sw)) {
+                    host.drawShape(tv, canvas, backdrop(), glass, face, shape, x, top, neutral = true, filterTint = filterTint)
+                }
+            }
+            val w = (if (glassDrew) 1f - gw else 1f) * solidWeight
+            if (w > 0.003f) {
+                morphPaint.color = (((c ushr 24) * w).toInt().coerceIn(0, 255) shl 24) or (c and 0xFFFFFF)
+                canvas.translate(ox, oy)
+                canvas.drawPath(shape.path, morphPaint)
+            }
+            canvas.restoreToCount(save)
+        }
+        if (sw > 0f) drawStock(tv, canvas, sw)
     }
 }

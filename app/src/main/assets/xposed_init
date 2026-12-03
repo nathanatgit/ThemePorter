@@ -11,3 +11,5 @@ dev.nebula.glass.hook.LockArrange
 dev.nebula.glass.hook.LauncherClock
 dev.nebula.glass.hook.BoardGlass
 dev.nebula.glass.hook.BoardBackdrop
+dev.nebula.glass.hook.SystemAppIcons
+dev.nebula.glass.hook.ZSoundPanels

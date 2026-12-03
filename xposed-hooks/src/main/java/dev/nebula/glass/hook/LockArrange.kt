@@ -545,9 +545,22 @@ class LockArrange : IXposedHookLoadPackage {
 
             (widgets as? ViewGroup)?.let { widgetRow.arrange(it, root, edges[0], edges[1]) }
 
+            // The status row under the clock (lunar date, steps, custom text) only takes the room its shown content
+            // needs: with no custom text the cards sit right under the clock instead of under an empty owner-info line.
+            val hasNote = NOTE_IDS.any { id -> (view(id) as? TextView)?.let { it.isShown && !it.text.isNullOrBlank() } == true }
             val signature = view("clock_status_view")?.takeIf { it.isShown }
             var under = 0f
-            if (signature != null) under += signature.height
+            if (signature != null) {
+                under += if (hasNote) signature.height.toFloat() else {
+                    signature.getLocationInWindow(at)
+                    val sigTop = at[1]
+                    STATUS_CONTENT_IDS.maxOfOrNull { id ->
+                        val v = view(id)?.takeIf { it.isShown && it.height > 0 } ?: return@maxOfOrNull 0f
+                        v.getLocationInWindow(at)
+                        (at[1] - sigTop + v.height).toFloat().coerceIn(0f, signature.height.toFloat())
+                    } ?: 0f
+                }
+            }
             if (!low && widgets != null) under += widgets.height
 
             val rows = if (stack != null) visibleRows(stack) else emptyList()
@@ -622,6 +635,7 @@ class LockArrange : IXposedHookLoadPackage {
                             compactTop + (highest - compactTop) * expand
                         }
                         low || custom -> highest
+                        !hasNote -> minOf(natural, highest)
                         else -> natural
                     }
                     dy = top - natural
@@ -890,6 +904,8 @@ class LockArrange : IXposedHookLoadPackage {
 
         internal val DATE_IDS = listOf("date_view", "lunar_date_widget_horiz", "day", "month", "lunar_date_widget")
         internal val NOTE_IDS = listOf("owner_info")
+        /** Content of `clock_status_view` other than the custom text (ClockStatusView). */
+        private val STATUS_CONTENT_IDS = listOf("lunar_area", "lunar_date_widget", "keyguard_pedometer_area")
         internal val CLOCK_TEXT_IDS = listOf("hours", "minute", "clock_hour_view", "clock_minute_view", "clock_view")
 
         /** Exact Paint-measured pixel extent (width, height) of the fitted date and custom-text groups. */
@@ -922,9 +938,10 @@ class LockArrange : IXposedHookLoadPackage {
 
             val digits = if (resizableClock) emptyList() else textViews(find, CLOCK_TEXT_IDS)
             if (!resizableClock) {
-                val box = styleOf(digits)?.let { layout.styleBoxes[it] }
-                clockBoldness = layout.clockBoldness
-                enlarged += fit(digits, (box?.first ?: 0) * w / 1000f, (box?.second ?: 0) * h / 1000f, 0, stretch = true).first
+                // Clock size / boldness apply only to the resizable style (Nubia's last, LockScreenClockDefault);
+                // any other style is put back to its stock digits (stored per-style boxes are kept, unused).
+                clockBoldness = LockLayout.DEFAULT_BOLDNESS
+                fit(digits, 0f, 0f, 0, stretch = true)
             }
 
             val root = (enlarged.firstOrNull() ?: dateViews.firstOrNull() ?: notes.firstOrNull() ?: digits.firstOrNull())?.rootView

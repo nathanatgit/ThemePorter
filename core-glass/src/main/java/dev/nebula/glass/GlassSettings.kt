@@ -31,7 +31,9 @@ enum class Surface(
     LOCK_SHORTCUT("lockShortcut", "Bottom shortcuts", "Lock screen", true, "circle"),
     LOCK_CARD("lockCard", "Notifications & player", "Lock screen", true, "Nubia's shape"),
     NOTIFICATION("notification", "Notification cards", "Notifications & control centre", true, "Nubia's shape"),
-    CONTROL_CENTER("controlCenter", "Control centre tiles", "Notifications & control centre", true, "Nubia's shape");
+    CONTROL_CENTER("controlCenter", "Control centre tiles", "Notifications & control centre", true, "Nubia's shape"),
+    /** The volume flyout (SystemUI's volume dialog), its music button and ZSound's per-app panel: its own page. */
+    VOLUME("volume", "Volume panel", "Notifications & control centre", true, "Nubia's shape");
 
     val isText get() = !hasCorner
 
@@ -45,7 +47,7 @@ enum class Surface(
     }
 
     /** These darken what is behind them: the panels' windows, the lock wallpaper, the board's backdrop. */
-    val hasDim get() = this == NOTIFICATION || this == CONTROL_CENTER || this == LOCK_WIDGET || this == WIDGET_BOARD
+    val hasDim get() = this == NOTIFICATION || this == CONTROL_CENTER || this == LOCK_WIDGET || this == WIDGET_BOARD || this == VOLUME
 
     /** Surfaces rendered through the refractive AGSL lens (rather than system-blur GlassSkin). */
     val hasLensOptics get() = this != NOTIFICATION && this != CONTROL_CENTER && this != WIDGET_BOARD
@@ -53,7 +55,7 @@ enum class Surface(
     companion object {
         /** Surfaces that can have their own separated look and UI scope. */
         val PANELS by lazy {
-            listOf(APP_ICONS, FOLDER, HOME_WIDGET, DOCK, NOTIFICATION, CONTROL_CENTER, LOCK_WIDGET, WIDGET_BOARD)
+            listOf(APP_ICONS, FOLDER, HOME_WIDGET, DOCK, NOTIFICATION, CONTROL_CENTER, VOLUME, LOCK_WIDGET, WIDGET_BOARD)
         }
     }
 }
@@ -117,16 +119,17 @@ data class GlobalStyle(
         const val DEFAULT_OUTLINE_WIDTH = 0
 
         /**
-         * Starting looks drafted from iOS 26 home screens (light / dark pairs): very clear glass (little frost), a
-         * deeper lens edge, richer colour through the glass and a plain white rim (no coloured edge, no dark outline:
-         * the least distracting); dark mode adds a slightly darker veil and frost so white glyphs still read.
+         * Starting looks (new installs and Reset look): light blur, a soft white rim lit from the upper left, a deep lens
+         * edge with strong dispersion and a hairline outline, tuned by the user on device and shared by Light and Dark;
+         * only the Dim differs.
          */
-        fun ios(night: Boolean): GlobalStyle = if (night) GlobalStyle(
-            blur = 100, glow = 90, dim = 115, refraction = 130, dispersion = 70, vibrancy = 125, frost = 75,
-            edgeColor = GlassStyle.AUTO, glowColor = GlassStyle.AUTO, outline = 0, outlineWidth = 0,
-        ) else GlobalStyle(
-            blur = 100, glow = 110, dim = 85, refraction = 130, dispersion = 70, vibrancy = 135, frost = 55,
-            edgeColor = GlassStyle.AUTO, glowColor = GlassStyle.AUTO, outline = 0, outlineWidth = 0,
+        fun ios(night: Boolean): GlobalStyle = GlobalStyle(
+            // Dim differs per mode (dark mode a slightly darker veil so white glyphs still read).
+            dim = if (night) 115 else 85,
+            // Blur & lighting and lens optics as the user tuned them on device (2026-12-04), the same for Light and Dark.
+            blur = 30, glow = 44, glowAngle = 312, glowSensor = false,
+            refraction = 130, dispersion = 165, vibrancy = 135, frost = 55, outline = 100, outlineWidth = 1,
+            edgeColor = GlassStyle.AUTO, glowColor = GlassStyle.AUTO,
         )
 
         fun fromJson(o: JSONObject?): GlobalStyle {
@@ -179,36 +182,84 @@ data class ThemePreset(
     val global: GlobalStyle = GlobalStyle(),
     val own: Map<Surface, GlobalStyle> = emptyMap(),
     val follow: Set<Surface> = emptySet(),
+    /**
+     * Each dimming part's own Dim ([Surface.hasDim]), set on that part's page whether it follows the shared look or
+     * not. A part without an entry uses its look's dim (settings from before this existed).
+     */
+    val dims: Map<Surface, Int> = emptyMap(),
 ) {
     fun follows(s: Surface) = s.lookKey in follow || s.lookKey !in own
-    fun look(s: Surface) = if (follows(s)) global else own[s.lookKey] ?: global
+    fun look(s: Surface): GlobalStyle {
+        val base = if (follows(s)) global else own[s.lookKey] ?: global
+        val d = dims[s.lookKey] ?: return base
+        return if (d == base.dim) base else base.copy(dim = d)
+    }
 
     fun toJson(): JSONObject {
         val o = JSONObject().put("global", global.toJson())
         for (s in Surface.PANELS) {
             val hasOwn = own.containsKey(s)
             val hasFollow = s in follow
-            if (!hasOwn && !hasFollow) continue
+            val dim = dims[s]
+            if (!hasOwn && !hasFollow && dim == null && s != Surface.VOLUME) continue
             val e = JSONObject()
             own[s]?.let { e.put("look", it.toJson()) }
             if (hasFollow) e.put("follow", true)
+            if (dim != null) e.put("dim", dim)
+            if (s == Surface.VOLUME) e.put(OWN_PAGE, true)
             o.put(s.key, e)
         }
         return o
     }
 
     companion object {
-        fun defaultDark() = ThemePreset(GlobalStyle.ios(night = true))
+        fun defaultDark() = ios(night = true)
+
+        /**
+         * The iOS-drafted starting preset (new installs and Reset look). Dark adds a deeper Dim to the notification and
+         * control-centre cards: Nubia's dark panel window darkens around them, and at the shared Dim they showed the
+         * backdrop brighter than the panel (light holes in a dark sheet).
+         */
+        fun ios(night: Boolean) = ThemePreset(
+            GlobalStyle.ios(night),
+            dims = if (night) mapOf(Surface.NOTIFICATION to DARK_CARD_DIM, Surface.CONTROL_CENTER to DARK_CARD_DIM) else emptyMap(),
+        )
+
+        /** Dim of the dark preset's notification and control-centre cards (percent of the panel's scrim). */
+        const val DARK_CARD_DIM = 135
+
+        /** Marks settings saved after the volume panel got its own page (see [inheritVolume]). */
+        const val OWN_PAGE = "ownPage"
+
+        /**
+         * The volume panel used the control centre's look before it had its own page; settings saved then carry no
+         * volume entry, so it starts as a copy of the control centre's (look, follow, Dim) and looks unchanged.
+         */
+        fun inheritVolume(o: JSONObject, own: MutableMap<Surface, GlobalStyle>, follow: MutableSet<Surface>, dims: MutableMap<Surface, Int>) {
+            val v = o.optJSONObject(Surface.VOLUME.key)
+            if (v != null && (v.has("look") || v.has("follow") || v.has("dim") || v.has(OWN_PAGE))) return
+            if (!o.has(Surface.CONTROL_CENTER.key)) return
+            own[Surface.CONTROL_CENTER]?.let { own[Surface.VOLUME] = it }
+            if (Surface.CONTROL_CENTER in follow) follow.add(Surface.VOLUME)
+            dims[Surface.CONTROL_CENTER]?.let { dims[Surface.VOLUME] = it }
+        }
+
+        /** A part's own Dim from its settings entry, or null. */
+        fun dimOf(e: JSONObject): Int? =
+            if (e.has("dim")) e.optInt("dim", GlobalStyle.DEFAULT).coerceIn(0, GlobalStyle.MAX_DIM) else null
 
         fun fromJson(o: JSONObject?): ThemePreset {
             o ?: return defaultDark()
             val own = HashMap<Surface, GlobalStyle>()
             val follow = HashSet<Surface>()
+            val dims = HashMap<Surface, Int>()
             for (s in Surface.PANELS) o.optJSONObject(s.key)?.let { e ->
                 e.optJSONObject("look")?.let { own[s] = GlobalStyle.fromJson(it) }
                 if (e.optBoolean("follow", false)) follow.add(s)
+                dimOf(e)?.let { dims[s] = it }
             }
-            return ThemePreset(GlobalStyle.fromJson(o.optJSONObject("global")), own, follow)
+            inheritVolume(o, own, follow, dims)
+            return ThemePreset(GlobalStyle.fromJson(o.optJSONObject("global")), own, follow, dims)
         }
     }
 }
@@ -443,10 +494,31 @@ data class Shapes(
     val widgetTop: Int = EDGE_DEFAULT,
     val widgetBottom: Int = EDGE_DEFAULT,
     val widgetCorner: Int = GlassStyle.ORIGINAL,
+    /**
+     * Home widgets' neutral text and small glyph colour on glass: [INK_AUTO] (white or black from what is behind),
+     * [INK_LABELS] (the colour the launcher gives app and folder names), [INK_WHITE], [INK_BLACK].
+     */
+    val widgetInk: Int = INK_AUTO,
     /** Large folder tiles, measured the same way as [widgetWidth] so equal values line up. */
     val folderWidth: Int = GlassStyle.ORIGINAL,
     val folderHeight: Int = GlassStyle.ORIGINAL,
+    /**
+     * Notification cards' / control-centre tiles' own blur and dim, in percent of the panel background's (window)
+     * blur and scrim; [SAME] = exactly the background's (default), so the cards never look like holes.
+     */
+    val cardBlur: Int = SAME,
+    val cardDim: Int = SAME,
+    val tileBlur: Int = SAME,
+    val tileDim: Int = SAME,
 ) {
+    /** Blur of [s]'s cards / tiles as a factor of its panel background's blur (1 = the same). */
+    fun cardBlurFactor(s: Surface): Float = factor(if (s == Surface.CONTROL_CENTER) tileBlur else cardBlur)
+
+    /** Dim of [s]'s cards / tiles as a factor of its panel background's scrim (1 = the same). */
+    fun cardDimFactor(s: Surface): Float = factor(if (s == Surface.CONTROL_CENTER) tileDim else cardDim)
+
+    private fun factor(v: Int) = if (v == SAME) 1f else v / 100f
+
     fun corner(s: Surface): Int = when (s) {
         Surface.APP_ICONS -> iconCorner
         Surface.FOLDER -> folderCorner
@@ -465,9 +537,21 @@ data class Shapes(
         .put("dockOffsetX", dockOffsetX).put("dockOffsetY", dockOffsetY)
         .put("cardCorner", cardCorner).put("headsUpCorner", headsUpCorner).put("lockCardCorner", lockCardCorner)
         .put("widgetWidth", widgetWidth).put("widgetSpaceTop", widgetTop).put("widgetSpaceBottom", widgetBottom).put("widgetCorner", widgetCorner)
+        .put("widgetInk", widgetInk)
         .put("folderWidth", folderWidth).put("folderHeight", folderHeight)
+        .put("cardBlur", cardBlur).put("cardDim", cardDim).put("tileBlur", tileBlur).put("tileDim", tileDim)
 
     companion object {
+        /** [cardBlur] etc.: the same as the panel background. */
+        const val SAME = -1
+        const val MAX_CARD_PERCENT = 200
+        fun cardPercent(v: Int) = if (v < 0) SAME else v.coerceAtMost(MAX_CARD_PERCENT)
+
+        const val INK_AUTO = 0
+        const val INK_LABELS = 1
+        const val INK_WHITE = 2
+        const val INK_BLACK = 3
+
         const val PILL = 999
         const val MAX_CORNER = 60
         const val MIN_DOCK_WIDTH = 50
@@ -477,6 +561,9 @@ data class Shapes(
         /** The launcher's dock editor saves its dock fields through the layout provider. */
         const val CALL_SAVE_DOCK = "saveDock"
         const val KEY_DOCK = "dock"
+        /** The launcher's shape editor saves the folder and widget container fields the same way. */
+        const val CALL_SAVE_SHAPES = "saveShapes"
+        const val KEY_SHAPES = "shapes"
         /** Largest trim off a cell span, dp. */
         const val MAX_TRIM = 120
         /** The band under a container kept for a widget title or folder name, dp. */
@@ -525,8 +612,13 @@ data class Shapes(
                 widgetTop = wTop,
                 widgetBottom = wBottom,
                 widgetCorner = corner(o.optInt("widgetCorner", -1)),
+                widgetInk = o.optInt("widgetInk", INK_AUTO).let { if (it in INK_AUTO..INK_BLACK) it else INK_AUTO },
                 folderWidth = trim(o.optInt("folderWidth", -1)),
                 folderHeight = trim(o.optInt("folderHeight", -1)),
+                cardBlur = cardPercent(o.optInt("cardBlur", SAME)),
+                cardDim = cardPercent(o.optInt("cardDim", SAME)),
+                tileBlur = cardPercent(o.optInt("tileBlur", SAME)),
+                tileDim = cardPercent(o.optInt("tileDim", SAME)),
             )
         }
     }
@@ -565,8 +657,13 @@ data class WidgetTweak(
      * element's own shape, otherwise 0..[Shapes.MAX_CORNER] dp or [Shapes.PILL], clamped to the element's size.
      */
     val innerCorner: Int = GlassStyle.ORIGINAL,
+    /** This widget's text colour: [INK_FOLLOW] uses the Home widgets setting ([Shapes.widgetInk]), else a [Shapes] `INK_*`. */
+    val ink: Int = INK_FOLLOW,
 ) {
     val isDefault get() = this == WidgetTweak()
+
+    /** The text colour mode in effect for this widget. */
+    fun ink(shapes: Shapes): Int = if (ink == INK_FOLLOW) shapes.widgetInk else ink
 
     /** The Home widgets [style] with this widget's own corner applied, unless it follows. */
     fun style(st: GlassStyle): GlassStyle = if (corner == CORNER_FOLLOW) st else st.copy(cornerDp = corner)
@@ -574,9 +671,11 @@ data class WidgetTweak(
     fun toJson(): JSONObject = JSONObject().put("title", title).put("label", label)
         .put("scale", scale).put("marginX", marginX).put("marginY", marginY)
         .put("width", width).put("spaceTop", top).put("spaceBottom", bottom).put("glass", glass)
-        .put("corner", corner).put("innerCorner", innerCorner)
+        .put("corner", corner).put("innerCorner", innerCorner).put("ink", ink)
 
     companion object {
+        /** [ink] value: follow the Home widgets text colour. */
+        const val INK_FOLLOW = -1
         const val TITLE_AUTO = 0
         const val TITLE_SHOW = 1
         const val TITLE_HIDE = 2
@@ -609,6 +708,7 @@ data class WidgetTweak(
                         else -> v.coerceAtMost(Shapes.MAX_CORNER)
                     }
                 },
+                ink = o.optInt("ink", INK_FOLLOW).let { if (it in Shapes.INK_AUTO..Shapes.INK_BLACK) it else INK_FOLLOW },
                 corner = o.optInt("corner", CORNER_FOLLOW).let { v ->
                     when {
                         v == CORNER_FOLLOW || v == GlassStyle.ORIGINAL -> v
@@ -650,13 +750,15 @@ data class GlassConfig(
     val widgets: Map<Int, WidgetTweak> = emptyMap(),
     /** Home-screen icon appearance and source, edited in the app or the launcher's own editor. */
     val icons: IconStyle = IconStyle(),
+    /** The Light preset's per-part Dim ([ThemePreset.dims]). */
+    val dims: Map<Surface, Int> = emptyMap(),
 ) {
-    val light: ThemePreset get() = ThemePreset(global, own, follow)
+    val light: ThemePreset get() = ThemePreset(global, own, follow, dims)
 
     fun preset(night: Boolean): ThemePreset = if (night) dark else light
 
     fun withPreset(night: Boolean, p: ThemePreset): GlassConfig =
-        if (night) copy(dark = p) else copy(global = p.global, own = p.own, follow = p.follow)
+        if (night) copy(dark = p) else copy(global = p.global, own = p.own, follow = p.follow, dims = p.dims)
 
     fun isOn(s: Surface) = on[s] ?: s.defaultEnabled
 
@@ -684,6 +786,8 @@ data class GlassConfig(
             val e = JSONObject().put("on", isOn(s))
             own[s]?.let { e.put("look", it.toJson()) }
             if (s in follow) e.put("follow", true)
+            dims[s]?.let { e.put("dim", it) }
+            if (s == Surface.VOLUME) e.put(ThemePreset.OWN_PAGE, true)
             o.put(s.key, e)
         }
         return o.toString()
@@ -705,10 +809,13 @@ data class GlassConfig(
                 }
                 val own = HashMap<Surface, GlobalStyle>()
                 val follow = HashSet<Surface>()
+                val dims = HashMap<Surface, Int>()
                 for (s in Surface.PANELS) o.optJSONObject(s.key)?.let { e ->
                     e.optJSONObject("look")?.let { own[s] = GlobalStyle.fromJson(it) }
                     if (e.optBoolean("follow", false)) follow.add(s)
+                    ThemePreset.dimOf(e)?.let { dims[s] = it }
                 }
+                ThemePreset.inheritVolume(o, own, follow, dims)
                 val dark = ThemePreset.fromJson(o.optJSONObject("dark"))
                 GlassConfig(
                     GlobalStyle.fromJson(o.optJSONObject("global")),
@@ -720,6 +827,7 @@ data class GlassConfig(
                     dark,
                     WidgetTweak.mapFromJson(o.optJSONObject(WidgetTweak.KEY)),
                     IconStyle.fromJson(o.optJSONObject(IconStyle.KEY)),
+                    dims,
                 )
             } catch (_: Exception) { defaults() }
         }
@@ -740,9 +848,11 @@ object GlassSettings {
     /** Opens the launcher's own icon editor. Sent by the settings app; the sender must hold [PERMISSION]. */
     const val ACTION_EDIT_ICONS = "$PKG.EDIT_ICONS"
     const val ACTION_EDIT_DOCK = "$PKG.EDIT_DOCK"
+    /** Opens the launcher's folder / widget shape editor. */
+    const val ACTION_EDIT_SHAPES = "$PKG.EDIT_SHAPES"
     /** Icon sets written by the settings app, served to the launcher by the layout provider. */
     const val ICONSET_DIR = "iconsets"
-    val TARGETS = listOf("com.android.systemui", "com.zte.mifavor.launcher", "com.zte.mifavor.miboard")
+    val TARGETS = listOf("com.android.systemui", "com.zte.mifavor.launcher", "com.zte.mifavor.miboard", "com.android.settings")
 
     @Volatile var config: GlassConfig = GlassConfig.defaults()
         private set

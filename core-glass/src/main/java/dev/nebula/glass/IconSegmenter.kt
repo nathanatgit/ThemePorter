@@ -28,8 +28,10 @@ object IconSegmenter {
     /** Gradient following: max Lab step between neighbours, and max distance from any cluster. */
     private const val STEP = 5.5f
     private const val DRIFT = 34f
+    /** Enclosed plate-coloured areas up to this share of the icon are holes; larger ones are art. */
+    private const val MAX_COUNTER = 0.03f
 
-    class Result(val foreground: IntArray, val plateTop: Int, val plateBottom: Int, val coverage: Float)
+    class Result(val foreground: IntArray, val plateTop: Int, val plateBottom: Int, val coverage: Float, val clusters: Int = 1)
 
     fun segment(px: IntArray, w: Int, h: Int): Result? {
         val n = w * h
@@ -88,12 +90,16 @@ object IconSegmenter {
             if (y > 0) visit(i - w)
             if (y < h - 1) visit(i + w)
         }
-        // 3. Enclosed counters that match the plate closely.
-        for (i in 0 until n) if (!bg[i] && (px[i] ushr 24) >= 40 && dist[i] < MATCH * 0.7f) bg[i] = true
-
-        // 4. Clean-up by connected components.
         var solid = 0
         for (i in 0 until n) if ((px[i] ushr 24) >= 128) solid++
+        // 3. Enclosed counters that match the plate closely (the hole of an "O", the rings of Baidu Netdisk). Large
+        // enclosed areas on a white / light-grey plate are white art (QQ's belly, eMobile's "M") and stay; on a
+        // coloured plate they are gaps in the art (Windy's sectors) and go.
+        val counter = BooleanArray(n) { i -> !bg[i] && (px[i] ushr 24) >= 40 && dist[i] < MATCH * 0.7f }
+        val lightPlate = centres.all { it[0] > 85f && sqrt(it[1] * it[1] + it[2] * it[2]) < 12f }
+        markSmall(counter, w, h, maxArea = if (lightPlate) (solid * MAX_COUNTER).toInt() else n, into = bg)
+
+        // 4. Clean-up by connected components.
         removeSmall(bg, w, h, target = false, minArea = max(4, (solid * 0.003f).toInt()))   // specks of foreground
         removeSmall(bg, w, h, target = true, minArea = max(3, (solid * 0.0012f).toInt()), keepTouchingEdge = true) // pinholes
 
@@ -129,7 +135,7 @@ object IconSegmenter {
         // Plate colour at the top and bottom, for Dark's brand colouring and Tinted's plate.
         val top = ring.filter { it / w < (t + b) / 2 }
         val bottom = ring.filter { it / w >= (t + b) / 2 }
-        return Result(out, meanRgb(px, top.ifEmpty { ring }), meanRgb(px, bottom.ifEmpty { ring }), coverage)
+        return Result(out, meanRgb(px, top.ifEmpty { ring }), meanRgb(px, bottom.ifEmpty { ring }), coverage, centres.size)
     }
 
     // ---- k-means in Lab ----
@@ -207,6 +213,28 @@ object IconSegmenter {
                 if (y < h - 1 && !seen[i + w] && bg[i + w] == target) { seen[i + w] = true; stack[sp++] = i + w }
             }
             if (cn < minArea && !(keepTouchingEdge && edge)) for (k in 0 until cn) bg[comp[k]] = !target
+        }
+    }
+
+    /** Sets [into] for every pixel of each connected [mask] component no larger than [maxArea]. */
+    private fun markSmall(mask: BooleanArray, w: Int, h: Int, maxArea: Int, into: BooleanArray) {
+        val seen = BooleanArray(mask.size)
+        val stack = IntArray(mask.size)
+        val comp = IntArray(mask.size)
+        for (s in mask.indices) {
+            if (seen[s] || !mask[s]) continue
+            var sp = 0; var cn = 0
+            stack[sp++] = s; seen[s] = true
+            while (sp > 0) {
+                val i = stack[--sp]
+                comp[cn++] = i
+                val x = i % w; val y = i / w
+                if (x > 0 && !seen[i - 1] && mask[i - 1]) { seen[i - 1] = true; stack[sp++] = i - 1 }
+                if (x < w - 1 && !seen[i + 1] && mask[i + 1]) { seen[i + 1] = true; stack[sp++] = i + 1 }
+                if (y > 0 && !seen[i - w] && mask[i - w]) { seen[i - w] = true; stack[sp++] = i - w }
+                if (y < h - 1 && !seen[i + w] && mask[i + w]) { seen[i + w] = true; stack[sp++] = i + w }
+            }
+            if (cn <= maxArea) for (k in 0 until cn) into[comp[k]] = true
         }
     }
 

@@ -281,11 +281,10 @@ internal object LockEditor {
             clockStyle = null
             var down = 0
             if (clock == null) {
+                // Size and boldness only for Nubia's last clock style (LockScreenClockDefault, the resizable one):
+                // other styles keep their stock digits, so the Clock chip is shown disabled.
                 shifts.restoreAll()
-                val digits = LockArrange.textViews(find, LockArrange.CLOCK_TEXT_IDS)
-                clockStyle = LockArrange.styleOf(digits)
-                val box = clockStyle?.let { d.styleBoxes[it] }
-                boxes[CLOCK] = boxed(CLOCK, textBox(digits), box?.first ?: 0, box?.second ?: 0)
+                boxes[CLOCK] = null
             } else {
                 val height = if (d.hasCustomClock) d.clockHeightPx(root.height) else null
                 val width = d.clockWidthPx(root.width)

@@ -65,6 +65,20 @@ class KeyguardText : IXposedHookLoadPackage {
                             return
                         }
                         if (!glassy) return
+                        val morph = LockClock.aod
+                        if (morph > 0f && activityOf(tv.context) == null) {
+                            // Lock -> AOD morph: glass fades into Nubia's own ink, which it turns AOD white.
+                            val canvas = p.args[0] as Canvas
+                            LockClock.fadeGlass(canvas, morph) {
+                                glass.draw(tv, canvas, source(tv), style, neutral = true, filterTint = filterTint)
+                            }
+                            val a = LockClock.stockAlpha(morph)
+                            val saved = XposedHelpers.getIntField(tv, "mCurTextColor")
+                            p.setObjectExtra("savedColor", saved)
+                            XposedHelpers.setIntField(tv, "mCurTextColor",
+                                (((saved ushr 24) * a).toInt().coerceIn(0, 255) shl 24) or (saved and 0xFFFFFF))
+                            return
+                        }
                         if (glass.draw(tv, p.args[0] as Canvas, source(tv), style, neutral = true, filterTint = filterTint)) {
                             p.result = null
                             return
@@ -84,6 +98,26 @@ class KeyguardText : IXposedHookLoadPackage {
             Log.i(TAG, "keyguard text hook installed")
         } catch (t: Throwable) {
             Log.e(TAG, "keyguard text hook failed", t)
+        }
+        // Nubia's one-shot lock <-> AOD morph scales the clock block onto the AOD clock, which it
+        // places on the clock TextView's stock digits: the resized / glass digits follow ([LockClock.aod]).
+        try {
+            val feature = XposedHelpers.findClass("com.zte.feature.keyguard.MfvKeyguardFeature", app.classLoader)
+            val hooks = de.robv.android.xposed.XposedBridge.hookAllMethods(feature, "updateClockPropertyNew", object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    try {
+                        val f = p.args.getOrNull(3) as? Float ?: return
+                        val wake = p.args.getOrNull(12) as? Boolean ?: false
+                        val before = LockClock.aod
+                        LockClock.onNubiaMorph(f, wake)
+                        if (LockClock.aod != before) for (t in live.toList()) t.invalidate()
+                        registerWake(p.args.getOrNull(1) as? View)
+                    } catch (t: Throwable) { Log.e(TAG, "lock aod morph", t) }
+                }
+            })
+            Log.i(TAG, "lock aod morph hook: ${hooks.size}")
+        } catch (t: Throwable) {
+            Log.e(TAG, "lock aod morph hook failed", t)
         }
         // Nubia's lock-screen magazine (swipe left) shows pictures over the lock wallpaper without setting
         // it: hand its page views to the lock backdrop so every lock glass refracts the picture on screen.
@@ -157,6 +191,26 @@ class KeyguardText : IXposedHookLoadPackage {
                 Log.i(TAG, "keyguard text mode=${if (enabled) "glass" else "stock"}")
             }
         }, IntentFilter(SWITCH), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+    }
+
+    private var wakeRegistered = false
+
+    /**
+     * After the sleep morph the clock stays parked on the AOD spot (Nubia's end reset would pop it
+     * back to full size behind the AOD). Nubia's wake morph takes it from there; a wake without it,
+     * or an unlock, returns it to the lock size.
+     */
+    private fun registerWake(v: View?) {
+        if (wakeRegistered || v == null) return
+        wakeRegistered = true
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val release = Runnable { if (LockClock.unpark()) for (t in live.toList()) t.invalidate() }
+        v.context.applicationContext.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                main.removeCallbacks(release)
+                if (i.action == Intent.ACTION_USER_PRESENT) main.post(release) else main.postDelayed(release, 900)
+            }
+        }, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) })
     }
 
     private fun activityOf(c0: Context): Activity? {

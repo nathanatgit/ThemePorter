@@ -73,7 +73,7 @@ object GlyphMath {
         val filled = solid.toFloat() / (bw * bh)
         // Measured against the icon's own box: launchers pad their bitmaps (Nubia: icon is ~51 % of a 149 px bitmap).
         val bigEnough = bw >= 16 && bh >= 16 && bw >= w * 0.25f && bh >= h * 0.25f
-        if (!bigEnough || filled < 0.72f) return stats(px.copyOf(), Kind.GLYPH_ONLY, 0, 0)
+        if (!bigEnough || filled < 0.72f || holed(px, w, l, t, r, b)) return stats(px.copyOf(), Kind.GLYPH_ONLY, 0, 0)
 
         // Ring 3-9 % inside the box edge, solid pixels only, split into top and bottom halves.
         val inLo = (min(bw, bh) * 0.03f).roundToInt().coerceAtLeast(1)
@@ -125,6 +125,106 @@ object GlyphMath {
         // Nothing left, or nearly everything left: the plate guess was wrong.
         if (coverage < 0.012f || coverage > 0.82f) return stats(px.copyOf(), Kind.FULL, pt, pb)
         return stats(out, Kind.KEYED, pt, pb)
+    }
+
+    /**
+     * The whole analysis [IconComposer.prepare] runs: [full] is the icon, [fg] its foreground layer when it has one.
+     *
+     * - A foreground layer that carries its own plate (many adaptive icons put all their art, background included,
+     *   into the foreground: Taobao, Hevy, Play Store, a white square in Google Maps) is not a glyph: the icon is
+     *   analysed as flat instead.
+     * - Flat icons with [separate] are split by [IconSegmenter] (enclosed areas such as QQ's white belly stay art);
+     *   when that fails, the simple plate key ([split]) is used.
+     * - Art that cannot be cut cleanly (photos, soft gradient pictures, busy game art) is [Kind.FULL] (Dark dims it).
+     */
+    fun analyse(full: IntArray, fg: IntArray?, w: Int, h: Int, separate: Boolean): Glyph {
+        if (fg != null && !platedLayer(fg, w, h)) {
+            // Real layers, but painted art (game characters) reads better dimmed whole than cut onto black.
+            return if (busy(fg)) stats(full.copyOf(), Kind.FULL, 0, 0) else layered(fg, full, w, h)
+        }
+        val flat = split(full, w, h)
+        if (flat.kind == Kind.GLYPH_ONLY || flat.kind == Kind.FULL && !separate) return flat
+        if (separate) {
+            IconSegmenter.segment(full, w, h)?.let { s ->
+                // A background that needs three colours and leaves little art was a picture (Gallery's sky and
+                // hills, Duolingo's full-bleed owl), not a plate.
+                val picture = s.clusters >= 3 && s.coverage < 0.2f || s.coverage < 0.05f
+                if (picture) return stats(full.copyOf(), Kind.FULL, s.plateTop, s.plateBottom)
+                if (!busy(s.foreground)) return ofLayer(s.foreground, s.plateTop, s.plateBottom)
+            }
+        }
+        if (flat.kind == Kind.KEYED && (soft(full, flat.pixels) || busy(flat.pixels))) return stats(full.copyOf(), Kind.FULL, flat.plateTop, flat.plateBottom)
+        return flat
+    }
+
+    /**
+     * True when a foreground layer is really a whole icon: its solid part is a large, filled rectangle (at least half
+     * the bitmap each way, 90 % of its box solid). A real glyph rarely fills its box like that (a disc fills 79 %).
+     */
+    fun platedLayer(fg: IntArray, w: Int, h: Int): Boolean {
+        var l = w; var t = h; var r = -1; var b = -1; var solid = 0
+        for (y in 0 until h) for (x in 0 until w) if ((fg[y * w + x] ushr 24) >= 160) {
+            solid++
+            if (x < l) l = x
+            if (x > r) r = x
+            if (y < t) t = y
+            b = y
+        }
+        if (r < 0) return false
+        val bw = r - l + 1; val bh = b - t + 1
+        return bw >= w * 0.5f && bh >= h * 0.5f && solid >= bw * bh * 0.9f
+    }
+
+    /**
+     * Keying that left much of the art half-transparent: the "plate" was really a soft picture (Gallery's sky and
+     * hills), so the cut would be fragments.
+     */
+    private fun soft(full: IntArray, keyed: IntArray): Boolean {
+        var partial = 0; var kept = 0
+        for (i in keyed.indices) {
+            if ((full[i] ushr 24) < 200) continue
+            val a = keyed[i] ushr 24
+            if (a > 25) kept++
+            if (a in 26..229) partial++
+        }
+        return kept > 0 && partial > kept * SOFT_SHARE
+    }
+
+    /**
+     * Painted / photographic art (game characters, 3D mascots): many distinct colours in the cut foreground. Such
+     * icons read better dimmed whole than cut onto black. Counts 4-bit-per-channel colour buckets holding at least
+     * 0.2 % of the art.
+     */
+    fun busy(fg: IntArray): Boolean {
+        val hist = IntArray(4096)
+        var n = 0
+        for (c in fg) {
+            if ((c ushr 24) < 200) continue
+            hist[(((c shr 20) and 0xF) shl 8) or (((c shr 12) and 0xF) shl 4) or ((c shr 4) and 0xF)]++
+            n++
+        }
+        if (n == 0) return false
+        val min = max(3, (n * 0.002f).toInt())
+        return hist.count { it >= min } > BUSY_COLOURS
+    }
+
+    /** See [soft]: share of the kept art that may be half-transparent. */
+    private const val SOFT_SHARE = 0.45f
+    /** See [busy]. */
+    const val BUSY_COLOURS = 90
+
+    /**
+     * See-through pixels well inside the solid box: the art is several shapes with gaps (a grid of tiles), not a
+     * glyph on a plate. Any plate (square, squircle, circle) is solid 18 % in from its box.
+     */
+    private fun holed(px: IntArray, w: Int, l: Int, t: Int, r: Int, b: Int): Boolean {
+        val ix = ((r - l) * 0.18f).roundToInt(); val iy = ((b - t) * 0.18f).roundToInt()
+        var clear = 0; var n = 0
+        for (y in t + iy..b - iy) for (x in l + ix..r - ix) {
+            n++
+            if ((px[y * w + x] ushr 24) < 100) clear++
+        }
+        return n > 0 && clear > n * 0.02f
     }
 
     /**
@@ -185,7 +285,9 @@ object GlyphMath {
         val plate = g.plate
         val plateHsl = FloatArray(3).also { rgbToHsl(plate, it) }
         val brand = g.hasPlate && g.saturation < 0.18f && g.luminance > 0.68f && plateHsl[1] > 0.28f
-        val flip = g.luminance < 0.32f
+        // Only one-colour dark ink flips (black text on white); multi-colour art (QQ's penguin) keeps its colours.
+        // (HSL saturation of near-black pixels is noise, so very dark glyphs flip whatever it says.)
+        val flip = g.luminance < 0.32f && (g.saturation < 0.25f || g.luminance < 0.22f)
         if (!brand && !flip) return out
         for (i in out.indices) {
             val c = out[i]
@@ -194,8 +296,9 @@ object GlyphMath {
             rgbToHsl(c, hsl)
             if (brand) {
                 // Keep the glyph's shading, borrow hue and saturation from the plate, lift it so it reads on black.
-                val l = (0.48f + 0.30f * hsl[2]).coerceIn(0f, 1f)
-                out[i] = (a shl 24) or (hslToRgb(plateHsl[0], max(plateHsl[1], 0.55f), max(l, plateHsl[2])) and 0xFFFFFF)
+                // Wide lightness range: dark details inside the glyph (a camera's lens) stay readable.
+                val l = (0.28f + 0.52f * hsl[2]).coerceIn(0f, 1f)
+                out[i] = (a shl 24) or (hslToRgb(plateHsl[0], max(plateHsl[1], 0.55f), l) and 0xFFFFFF)
             } else {
                 out[i] = (a shl 24) or (hslToRgb(hsl[0], hsl[1], 1f - hsl[2] * 0.85f) and 0xFFFFFF)
             }

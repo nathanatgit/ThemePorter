@@ -55,6 +55,7 @@ class LauncherFolders : IXposedHookLoadPackage {
             Log.w(TAG, "folder tile classes not found: X1.a=$tileDrawable"); return
         }
         HookSettings.load()
+        instance = this
         GlassSettings.addListener { for ((t, d) in tiles) { d.invalidateSelf(); t.invalidate() } }
         dev.nebula.glass.LightSourceController.addRedraw { if (enabled) invalidateVisibleTiles() }
         try {
@@ -134,6 +135,29 @@ class LauncherFolders : IXposedHookLoadPackage {
             val th = (areaBottom - sh.folderHeight * dp).coerceIn(1f, maxOf(1f, areaBottom))
             rect.top = (areaBottom - th) / 2f; rect.bottom = rect.top + th
         }
+    }
+
+    /** Every glass folder tile on screen now, for [ShapeEditor]. Main thread. */
+    internal fun items(): List<ShapeEditor.Item> {
+        val out = ArrayList<ShapeEditor.Item>()
+        for ((host, d) in tiles) {
+            if (!host.isAttachedToWindow || !host.isShown || !host.getGlobalVisibleRect(visible) || d.bounds.isEmpty) continue
+            val dp = host.resources.displayMetrics.density
+            tileRect(host, d, dp)
+            host.getLocationOnScreen(loc)
+            val name = nameOf(host)
+            val areaBottom = host.height - (if (name != null && name.visibility == View.VISIBLE) dev.nebula.glass.Shapes.LABEL_BAND * dp else 0f)
+            val sh = GlassSettings.config.shapes
+            val h = rect.height()
+            val radius = when {
+                sh.folderCorner < 0 -> minOf(16 * dp, h / 2f)
+                sh.folderCorner >= dev.nebula.glass.Shapes.PILL -> minOf(rect.width(), h) / 2f
+                else -> minOf(sh.folderCorner * dp, minOf(rect.width(), h) / 2f)
+            }
+            out += ShapeEditor.Item(ShapeEditor.Kind.FOLDER, RectF(rect).apply { offset(loc[0].toFloat(), loc[1].toFloat()) },
+                loc[0].toFloat(), loc[1].toFloat(), host.width.toFloat(), areaBottom, radius)
+        }
+        return out
     }
 
     private var nameId = 0
@@ -237,5 +261,9 @@ class LauncherFolders : IXposedHookLoadPackage {
         private const val TAG = "NebulaGlass"
         private const val LAUNCHER = "com.zte.mifavor.launcher"
         const val SWITCH = "${GlassSettings.PKG}.FOLDER"
+
+        /** The live hook, for [ShapeEditor]. */
+        @Volatile var instance: LauncherFolders? = null
+            private set
     }
 }

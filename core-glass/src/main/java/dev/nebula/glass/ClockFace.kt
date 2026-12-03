@@ -49,6 +49,18 @@ class ClockFace private constructor(
     private var cached: Shape? = null
     private var cachedText: String? = null
 
+    /** The x edges of each character's cell in [shape]'s coordinates: `text.length + 1` values. */
+    fun cells(text: String): FloatArray {
+        val e = FloatArray(text.length + 1)
+        var x = -paint.measureText(text) / 2
+        e[0] = x
+        for ((i, ch) in text.withIndex()) {
+            x += paint.measureText(ch.toString())
+            e[i + 1] = x
+        }
+        return e
+    }
+
     fun shape(text: String): Shape {
         cached?.let { if (cachedText == text) return it }
         val out = Path()

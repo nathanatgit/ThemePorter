@@ -18,8 +18,8 @@ import android.graphics.Shader
  * - **Clear** — the whole icon's brightness becomes white opacity on frosted glass: bright parts are milky white,
  *   dark and coloured parts turn to see-through glass. Glyphs are white in both light and dark.
  * - **Tinted** — a two-tone map of the whole icon from a deep to a pale shade of the tint, slightly translucent.
- * - **Dark** — near-black plate, the glyph keeps its colours (white glyphs take the brand colour). Icons whose plate
- *   is already light, and busy icons, keep their own artwork.
+ * - **Dark** — near-black plate, the glyph keeps its colours (white glyphs take the brand colour). Art that cannot be
+ *   cut from its plate (photos, busy game art) keeps its own artwork, dimmed.
  * - Every non-default icon carries a Liquid Glass bezel: a thin rim lit from the top-left with a softer reflection
  *   at the bottom-right.
  *
@@ -58,6 +58,15 @@ object IconComposer {
     }
 
     private val filter = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    /** Brightness of an unsplittable icon in Dark: whole icon darkened and slightly desaturated (iOS). */
+    const val DARK_DIM = 0.70f
+
+    private val dimmed = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply {
+            setSaturation(0.88f)
+            postConcat(android.graphics.ColorMatrix().apply { setScale(DARK_DIM, DARK_DIM, DARK_DIM, 1f) })
+        })
+    }
     private val dstIn = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
     }
@@ -71,16 +80,8 @@ object IconComposer {
         val f = scaled(full, size)
         val px = IntArray(size * size)
         f.getPixels(px, 0, size, 0, 0, size, size)
-        val glyph = if (fg != null) {
-            val g = IntArray(size * size)
-            scaled(fg, size).getPixels(g, 0, size, 0, 0, size, size)
-            GlyphMath.layered(g, px, size, size)
-        } else {
-            val flat = GlyphMath.split(px, size, size)
-            if (force && flat.kind != GlyphMath.Kind.GLYPH_ONLY) {
-                IconSegmenter.segment(px, size, size)?.let { GlyphMath.ofLayer(it.foreground, it.plateTop, it.plateBottom) } ?: flat
-            } else flat
-        }
+        val fgPx = fg?.let { IntArray(size * size).also { g -> scaled(it, size).getPixels(g, 0, size, 0, 0, size, size) } }
+        val glyph = GlyphMath.analyse(px, fgPx, size, size, force)
         val side = minOf(fr.width(), fr.height())
         val inset = side * PLATE_INSET
         val box = RectF(fr.left + inset, fr.top + inset, fr.right - inset, fr.bottom - inset)
@@ -211,12 +212,14 @@ object IconComposer {
         val g = p.glyph
         when (r) {
             IconRender.DARK -> {
-                // Layered icons always get the black plate; flat ones keep a light plate or busy art as it is (iOS).
-                val lightPlate = !p.layered && g.hasPlate && GlyphMath.luminance(g.plate) > 0.78f
-                if (g.kind == GlyphMath.Kind.FULL || lightPlate) {
+                // Icons with a plate (layered, keyed or separated) get the black plate; art that cannot be cut
+                // cleanly ([GlyphMath.analyse]) keeps its artwork, dimmed as a whole like iOS does in dark mode.
+                if (g.kind == GlyphMath.Kind.FULL) {
                     masked(c, p, mask) {
+                        val l = it.saveLayer(null, dimmed)
                         backfill(it, p)
                         it.drawBitmap(p.full, 0f, 0f, filter)
+                        it.restoreToCount(l)
                     }
                     rim(c, p, mask, shape, 0.45f)
                 } else {

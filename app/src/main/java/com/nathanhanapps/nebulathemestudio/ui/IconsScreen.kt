@@ -72,19 +72,18 @@ fun IconsScreen(
 
     Column(Modifier.fillMaxSize()) {
         StudioTopBar(L("App icons"), onBack)
+        // Pinned: the preview stays in view while the settings below scroll.
+        Box(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).aspectRatio(1080f / 600f)
+                .clip(RoundedCornerShape(26.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) {
+            state.preview?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+        }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
-            item {
-                Box(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).aspectRatio(1080f / 600f)
-                        .clip(RoundedCornerShape(26.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                ) {
-                    state.preview?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-                }
-            }
             item {
                 Button(
                     onClick = vm::editOnHomeScreen,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).height(50.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).height(50.dp),
                 ) { Text(L("Edit on home screen")) }
             }
 
@@ -150,9 +149,12 @@ fun IconsScreen(
                         RowDivider()
                         SettingRow(src.label, "${kindLabel(src.kind)} · ${L("%d apps").replace("%d", src.count.toString())}",
                             R.drawable.ic_apps, 0xFF30D158, trailingText = "✓")
+                    }
+                    run {
+                        RowDivider()
                         SettingRow(
                             title = L("Separate artwork from background"),
-                            subtitle = L("Image recognition splits flat icon-pack art from its plate, so Dark, Clear and Tinted treat it like a layered icon."),
+                            subtitle = L("Image recognition splits flat icon art from its plate, so Dark, Clear and Tinted treat it like a layered icon. Art that cannot be cut cleanly is dimmed instead."),
                             icon = R.drawable.ic_tune,
                             badgeColor = 0xFF5E5CE6,
                             checked = style.forceSeparate,
