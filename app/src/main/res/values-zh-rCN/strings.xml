@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="studio_app_name">星云Studio</string>
+    <string name="xposed_description">星云Studio：为 NebulaAIOS 带来液态玻璃与 iOS 风格图标</string>
     <string name="tab_themes">主题工坊</string>
     <string name="tab_liquid_glass">液态玻璃</string>
     <string name="tab_apply_sync">全局生效</string>

@@ -31,10 +31,12 @@ The root Gradle project (Gradle 9.5, AGP 9.x, Kotlin 2.3.20) has **4 strict modu
 ```
 :core-glass     -> Pure Android Framework code shared by app and hooks (dev.nebula.glass.*): AGSL lens/text glass, GlassSettings,
                    Looks, WallpaperBackdrop, StudioPaletteSync, IconStyle, IconComposer, GlyphMath, IconSegmenter
-:xposed-hooks   -> Xposed entry points & host hooks ONLY (dev.nebula.glass.hook.*); depends on :core-glass + compileOnly xposed:api:82
+:xposed-hooks   -> Xposed entry points & host hooks ONLY (dev.nebula.glass.hook.*); depends on :core-glass + compileOnly io.github.libxposed:api:102.0.0;
+                   entry NebulaModule + legacy-shaped shim in dev.nebula.glass.hook.xp
 :core-porter    -> Icon-source parsers (installed / APK icon packs, .mtz, .zmtp), ZteSystemApps aliases, IconSetWriter
 :app            -> Compose + Material 3 settings hub, AndroidView hosts for PreviewStage/InkPicker,
-                   ContentProvider (LayoutProvider), SettingsStore, Manifest, assets/xposed_init
+                   ContentProvider (LayoutProvider), SettingsStore (+ libxposed service), Manifest,
+                   src/main/resources/META-INF/xposed/{java_init.list,module.prop,scope.list}
 ```
 
 ---
@@ -46,7 +48,7 @@ The root Gradle project (Gradle 9.5, AGP 9.x, Kotlin 2.3.20) has **4 strict modu
    - Hooked processes (`com.android.systemui`, `com.zte.mifavor.launcher`, `com.zte.mfvkeyguard`, `com.zte.mifavor.miboard`) execute inside the **host** `AssetManager` / classloader. NEVER reference module `R.*` resources inside `:xposed-hooks` or shared `:core-glass` rendering code. Keep `ui/` resource-using previews inside `:app` (or cleanly separated).
 
 2. **Invariant 2 — No Xposed API outside the hooks; no crash without the module (`:app`, `:core-porter`)**:
-   - `:app` and `:core-porter` MUST NEVER import `de.robv.android.xposed.*`.
+   - `:app` and `:core-porter` MUST NEVER import `io.github.libxposed.api.*` or the hook shim `dev.nebula.glass.hook.*` (the app may use `io.github.libxposed.service.*` to talk to the framework).
    - Vector/LSPosed is required for the product to do anything, but when it is missing or the module is unchecked (`SettingsStore.hooksCanRead == false`) the app MUST still install, launch, show the inactive status, edit and back up settings, and import icon sources with zero crashes.
 
 3. **Invariant 3 — SystemUI RescueParty & Host Drawable Safety**:
@@ -55,15 +57,15 @@ The root Gradle project (Gradle 9.5, AGP 9.x, Kotlin 2.3.20) has **4 strict modu
 
 4. **Invariant 4 — R8 Minification & Resource Shrinking Safety**:
    - Release builds enable `isMinifyEnabled = true` and `isShrinkResources = true`.
-   - `app/proguard-rules.pro` MUST `-keep` every class listed in `assets/xposed_init` and all `de.robv.android.xposed.IXposedHook*` implementations.
-   - `res/raw/keep.xml` MUST retain `@array/scope` (`tools:keep="@array/scope"`) so resource shrinking never strips `xposedscope`.
+   - `app/proguard-rules.pro` MUST `-keep` the `XposedModule` entry class named in `META-INF/xposed/java_init.list` (with `-adaptresourcefilecontents` for that file) and `dev.nebula.glass.hook.**`.
+   - The APK MUST contain `META-INF/xposed/java_init.list`, `module.prop` and `scope.list` (`packaging.resources.merges += "META-INF/xposed/*"`); check with `unzip -l` after `assembleRelease`.
 
 5. **Invariant 5 — Icon source & ZTE System App Naming Rules**:
    - Icon sets are written by `IconSetWriter` to `files/iconsets/<id>/` (`index.json` + PNGs) keyed by exact `package/activity`, and served to the launcher read-only through `LayoutProvider`. Keep that contract in step with `LauncherIcons` / `IconRestyler`.
    - `.zmtp` files are only read. Stock ZTE stems (e.g., Gallery `com_android_gallery3d-com_android_newgallery_NewGallery`) and other ROMs' component names map onto NebulaAIOS system apps through `ZteSystemApps`; one source icon per assigned system app.
 
 6. **Invariant 6 — Offline Privacy & Git Hygiene**:
-   - NEVER add `android.permission.INTERNET`. The Studio operates 100% offline.
+   - `android.permission.INTERNET` is used ONLY by `UpdateCheck` (Settings → About → Check for updates): one GitHub releases API request, made only when the user taps it (user decision 2026-12-07). No other network access, no background requests, no analytics; everything else stays offline.
    - NEVER unignore, stage, or commit personal screenshots/videos (`docs/screenshots/`, `docs/reference/`), decompiled APKs (`analysis/apk/`, `analysis/work/`), or release keystores.
 
 ---
@@ -102,7 +104,7 @@ Apply capability-matched allocation across **Claude**, **ChatGPT/Codex**, **Anti
   - Synthesizing **Xposed hooks** against decompiled `analysis/work/Launcher_MFV` / `SystemUI_MFV` Java files (`Opus 4.6` + thinking).
   - Designing **AGSL / Canvas optical effects** (`IconComposer`, `GlassText`, `LensGlass`, rim lighting, preview parity).
 - **Pick ChatGPT / Codex (`gpt-5.4` / `o3` High or Medium) when**:
-  - Auditing **strict module boundaries, R8 ProGuard keep rules, AndroidManifest IPC/signature permissions**, and `xposedsharedprefs` contracts.
+  - Auditing **strict module boundaries, R8 ProGuard keep rules, AndroidManifest IPC/signature permissions**, and the libxposed remote-preferences contract.
   - Implementing deterministic **icon-source parsing / `IconSetWriter` / `GlyphMath` / `StudioPaletteSync`** logic and thorough **JUnit regression suites**.
   - Performing **Phase Gate reviews** and cross-checking diffs against `docs/MERGE_PLAN.md`.
 

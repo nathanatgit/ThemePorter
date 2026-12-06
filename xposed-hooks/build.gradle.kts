@@ -18,5 +18,6 @@ android {
 
 dependencies {
     implementation(project(":core-glass"))
-    compileOnly("de.robv.android.xposed:api:82")
+    // Modern Xposed API (libxposed), provided by LSPosed / Vector at run time.
+    compileOnly("io.github.libxposed:api:102.0.0")
 }

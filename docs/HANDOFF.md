@@ -55,16 +55,16 @@ Four user reports, all on the NX733J lock screen. Installed build: `assembleDebu
 
 ## Identity & Modules
 
-- **Application ID:** `com.nathanhanapps.nebulathemestudio` (offline, zero `INTERNET` permission, R8-minified + resource-shrunk release).
+- **Application ID:** `com.nathanhanapps.nebulathemestudio` (offline except the tap-only GitHub update check in About, the sole `INTERNET` use; R8-minified + resource-shrunk release).
 - **Root Gradle 9.5 + AGP 9.3.2 (4 modules):**
   - `:core-glass` (`dev.nebula.glass.*`): Pure Android SDK + AGSL optical renderer, `GlassSettings`, `Looks`, `StudioPaletteSync`, `IconStyle`, `IconComposer`, `GlyphMath`.
-  - `:xposed-hooks` (`dev.nebula.glass.hook.*`): Xposed `IXposedHookLoadPackage` hooks (`compileOnly xposed:api:82`).
+  - `:xposed-hooks` (`dev.nebula.glass.hook.*`): Xposed hooks on the modern libxposed API (`compileOnly io.github.libxposed:api:102.0.0`, since R18). One entry, `NebulaModule` (`META-INF/xposed/java_init.list`), runs each hook group's `handleLoadPackage` from `onPackageReady`; the groups keep their API 82 shape through the shim in `dev.nebula.glass.hook.xp` (`XC_MethodHook`, `XposedBridge`, `XposedHelpers` on libxposed interceptors + plain reflection).
   - `:core-porter` (`com.nathanhanapps.nebulaThemePorter.*`): icon source parsers (`IconPackSource`, `MtzSource`, `ZmtpSource`), `ZteSystemApps` aliases, `IconSetWriter`.
-  - `:app` (`com.nathanhanapps.nebulathemestudio.*`): Compose + Material 3 settings hub (**Home** → **App icons** / glass look per part), `AndroidView` hosts (`PreviewStage`, `InkPicker`), `SettingsStore`, `LayoutProvider` (`com.nathanhanapps.nebulathemestudio.layout`: lock layout, widget and icon-style saves; read-only `iconset/` files for the launcher), `assets/xposed_init`.
+  - `:app` (`com.nathanhanapps.nebulathemestudio.*`): Compose + Material 3 settings hub (**Home** → **App icons** / glass look per part), `AndroidView` hosts (`PreviewStage`, `InkPicker`), `SettingsStore`, `LayoutProvider` (`com.nathanhanapps.nebulathemestudio.layout`: lock layout, widget and icon-style saves; read-only `iconset/` files for the launcher), `io.github.libxposed:service` (module status + remote prefs), `src/main/resources/META-INF/xposed/` (`java_init.list`, `module.prop` min/target API 102, `scope.list`).
 
 ## Surfaces (`Surface.*`)
 
-The Vector scope in `app/src/main/res/values/scope.xml` (`tools:keep="@array/scope"` in `res/raw/keep.xml`) covers `com.zte.mifavor.launcher`, `com.android.systemui`, `com.zte.mfvkeyguard`, and `com.zte.mifavor.miboard`.
+The default scope in `app/src/main/resources/META-INF/xposed/scope.list` covers `com.zte.mifavor.launcher`, `com.android.systemui`, `com.zte.mfvkeyguard`, `com.zte.mifavor.miboard`, `com.android.settings` and `com.zte.zsound`.
 
 | Surface (`Surface.*`) | Host class | Hook | Default |
 | --- | --- | --- | --- |
@@ -82,11 +82,11 @@ The Vector scope in `app/src/main/res/values/scope.xml` (`tools:keep="@array/sco
 | Notification cards `NOTIFICATION` | `NotificationBackgroundView` | `SystemUiPanels.kt` (lens over a live display capture while a panel is open; frosted skin as fallback / heads-up) | on |
 | Control centre `CONTROL_CENTER` | `QSTileView*`, `QSDetail`, shade media panel | `SystemUiPanels.kt` (same display-capture lens) | on |
 
-*Trace hooks (`LauncherTrace`, `KeyguardTrace`, `BoardTrace`) remain in `:xposed-hooks` source for manual debugging and are omitted from `app/src/main/assets/xposed_init` for release.*
+*Trace hooks (`LauncherTrace`, `KeyguardTrace`, `BoardTrace`) remain in `:xposed-hooks` source for manual debugging and are not listed in `NebulaModule.groups` for release.*
 
 ## Settings & Shell Overrides
 
-- World-readable prefs (`xposedsharedprefs`) under `com.nathanhanapps.nebulathemestudio` + signature-protected broadcast (`com.nathanhanapps.nebulathemestudio.permission.SETTINGS`).
+- Settings JSON in the app's private prefs, mirrored into the module's libxposed remote preferences (group `GlassSettings.PREFS`, written through `XposedService` once LSPosed / Vector binds to the app; read by `HookSettings.load`) + signature-protected broadcast (`com.nathanhanapps.nebulathemestudio.permission.SETTINGS`).
 - `SettingsActivity` `<activity-alias>` preserves Vector's `MODULE_SETTINGS` and SystemUI lock-editor jump into **Liquid Glass**.
 - Shell debug overrides (require `DUMP`):
 ```powershell

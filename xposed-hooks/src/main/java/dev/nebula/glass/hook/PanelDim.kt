@@ -2,7 +2,7 @@ package dev.nebula.glass.hook
 
 import android.util.Log
 import android.view.SurfaceControl
-import de.robv.android.xposed.XposedHelpers
+import dev.nebula.glass.hook.xp.XposedHelpers
 import dev.nebula.glass.Surface
 
 /**

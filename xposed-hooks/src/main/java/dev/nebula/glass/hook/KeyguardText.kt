@@ -1,5 +1,6 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.xp.XposedBridge
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -11,10 +12,10 @@ import android.util.Log
 import android.view.View
 import android.view.ViewParent
 import android.widget.TextView
-import de.robv.android.xposed.IXposedHookLoadPackage
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import dev.nebula.glass.hook.xp.IXposedHookLoadPackage
+import dev.nebula.glass.hook.xp.XC_MethodHook
+import dev.nebula.glass.hook.xp.XposedHelpers
+import dev.nebula.glass.hook.xp.XC_LoadPackage
 import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.GlassTextHost
 import dev.nebula.glass.Surface
@@ -103,7 +104,7 @@ class KeyguardText : IXposedHookLoadPackage {
         // places on the clock TextView's stock digits: the resized / glass digits follow ([LockClock.aod]).
         try {
             val feature = XposedHelpers.findClass("com.zte.feature.keyguard.MfvKeyguardFeature", app.classLoader)
-            val hooks = de.robv.android.xposed.XposedBridge.hookAllMethods(feature, "updateClockPropertyNew", object : XC_MethodHook() {
+            val hooks = XposedBridge.hookAllMethods(feature, "updateClockPropertyNew", object : XC_MethodHook() {
                 override fun beforeHookedMethod(p: MethodHookParam) {
                     try {
                         val f = p.args.getOrNull(3) as? Float ?: return

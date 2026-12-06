@@ -23,7 +23,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
-import de.robv.android.xposed.XposedHelpers
+import dev.nebula.glass.hook.xp.XposedHelpers
 import dev.nebula.glass.CompositeBackdrop
 import dev.nebula.glass.GlassMaterial
 import dev.nebula.glass.GlassRegistry

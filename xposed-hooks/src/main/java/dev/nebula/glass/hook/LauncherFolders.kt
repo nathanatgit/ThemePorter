@@ -1,5 +1,6 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.xp.XposedBridge
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -9,10 +10,10 @@ import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.util.Log
 import android.view.View
-import de.robv.android.xposed.IXposedHookLoadPackage
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import dev.nebula.glass.hook.xp.IXposedHookLoadPackage
+import dev.nebula.glass.hook.xp.XC_MethodHook
+import dev.nebula.glass.hook.xp.XposedHelpers
+import dev.nebula.glass.hook.xp.XC_LoadPackage
 import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.LensGlass
 import dev.nebula.glass.Looks
@@ -62,7 +63,7 @@ class LauncherFolders : IXposedHookLoadPackage {
             // X1.a inherits draw(); hook the declaring method and filter to X1.a instances.
             val draw = tileDrawable.getMethod("draw", Canvas::class.java)
             Log.i(TAG, "X1.a draw declared by ${draw.declaringClass.name}, super=${tileDrawable.superclass?.name}")
-            de.robv.android.xposed.XposedBridge.hookMethod(draw, object : XC_MethodHook() {
+            XposedBridge.hookMethod(draw, object : XC_MethodHook() {
                 override fun beforeHookedMethod(p: MethodHookParam) {
                     // A Nubia widget's own card, faded out under the widget glass (LauncherWidgets): Nubia's
                     // draw must still run, as it updates the compositor's blur region.

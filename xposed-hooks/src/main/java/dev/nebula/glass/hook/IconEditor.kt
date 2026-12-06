@@ -26,7 +26,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
-import de.robv.android.xposed.XposedHelpers
+import dev.nebula.glass.hook.xp.XposedHelpers
 import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.GlassSkin
 import dev.nebula.glass.IconAppearance

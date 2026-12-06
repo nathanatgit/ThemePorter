@@ -1,6 +1,5 @@
 package dev.nebula.glass.ui
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -15,24 +14,56 @@ import dev.nebula.glass.LockLayout
 import dev.nebula.glass.Shapes
 import dev.nebula.glass.Surface
 import dev.nebula.glass.ThemePreset
+import io.github.libxposed.service.XposedService
+import io.github.libxposed.service.XposedServiceHelper
 
 import org.json.JSONObject
 
 /**
  * Settings-app side of [GlassSettings]: keeps the editable map (with separate Light and Dark theme
- * presets), persists it where Vector can serve it to the hooks and pushes every change live.
+ * presets), saves it in the app's own prefs, mirrors it into the module's remote preferences through
+ * LSPosed / Vector's [XposedService] (what the hooks read at start, libxposed API 102) and pushes every
+ * change live by broadcast.
  */
 class SettingsStore(private val ctx: Context) {
-    /** False when the prefs could not be made world-readable (module not active in Vector). */
-    var hooksCanRead = true
-        private set
+    /** The framework's service; it arrives (binder sent to our XposedProvider) only while the module is enabled. */
+    @Volatile private var service: XposedService? = null
 
-    private val prefs: SharedPreferences = openPrefs()
+    /** False until LSPosed / Vector has connected to the app, i.e. while the module is not active. */
+    val hooksCanRead get() = service != null
+
+    private val prefs: SharedPreferences = ctx.getSharedPreferences(LOCAL_PREFS, Context.MODE_PRIVATE)
     var config: GlassConfig = GlassConfig.parse(prefs.getString(GlassSettings.KEY, null))
         private set
 
     private val main = Handler(Looper.getMainLooper())
     private val push = Runnable { persistAndBroadcast() }
+    private val statusListeners = java.util.concurrent.CopyOnWriteArrayList<(Boolean) -> Unit>()
+
+    init {
+        XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
+            override fun onServiceBind(s: XposedService) {
+                service = s
+                try {
+                    Log.i(TAG, "Xposed service bound: ${s.frameworkName} ${s.frameworkVersion} API ${s.apiVersion}")
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Xposed service info unavailable", t)
+                }
+                writeRemote(config.toJson())
+                main.post { for (l in statusListeners) l(true) }
+            }
+
+            override fun onServiceDied(s: XposedService) {
+                if (service === s) service = null
+                main.post { for (l in statusListeners) l(hooksCanRead) }
+            }
+        })
+    }
+
+    /** Called on the main thread when the module's active state ([hooksCanRead]) changes. */
+    fun addStatusListener(l: (Boolean) -> Unit) { statusListeners += l }
+
+    fun removeStatusListener(l: (Boolean) -> Unit) { statusListeners -= l }
 
     fun isOn(s: Surface) = config.isOn(s)
 
@@ -180,19 +211,20 @@ class SettingsStore(private val ctx: Context) {
         for (l in listeners) l(c)
     }
 
-    @SuppressLint("WorldReadableFiles")
-    private fun openPrefs(): SharedPreferences = try {
-        @Suppress("DEPRECATION")
-        ctx.getSharedPreferences(GlassSettings.PREFS, Context.MODE_WORLD_READABLE)
-    } catch (e: SecurityException) {
-        Log.w(TAG, "world-readable prefs unavailable; is the module enabled in Vector?", e)
-        hooksCanRead = false
-        ctx.getSharedPreferences(GlassSettings.PREFS, Context.MODE_PRIVATE)
+    /** Mirror [json] into the remote preferences the hooks load at process start. No-op while inactive. */
+    private fun writeRemote(json: String) {
+        val s = service ?: return
+        try {
+            s.getRemotePreferences(GlassSettings.PREFS).edit().putString(GlassSettings.KEY, json).apply()
+        } catch (t: Throwable) {
+            Log.w(TAG, "remote preferences write failed", t)
+        }
     }
 
     private fun persistAndBroadcast() {
         val json = config.toJson()
         prefs.edit().putString(GlassSettings.KEY, json).apply()
+        writeRemote(json)
         for (pkg in GlassSettings.TARGETS) {
             ctx.sendBroadcast(Intent(GlassSettings.ACTION)
                 .setPackage(pkg)
@@ -203,6 +235,11 @@ class SettingsStore(private val ctx: Context) {
 
     companion object {
         private const val TAG = "NebulaGlass"
+        /**
+         * App-private settings file. The API 82 world-readable file ([GlassSettings.PREFS]) lived in Vector's folder,
+         * which Vector does not serve to API 102 modules: v1.1.1 users carry settings over with Backup / Restore.
+         */
+        private const val LOCAL_PREFS = "studio"
         @Volatile private var shared: SettingsStore? = null
 
         /** The one store the app's screens share, so their edits never overwrite each other. */

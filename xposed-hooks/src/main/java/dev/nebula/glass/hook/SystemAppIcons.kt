@@ -18,10 +18,10 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.LruCache
-import de.robv.android.xposed.IXposedHookLoadPackage
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import dev.nebula.glass.hook.xp.IXposedHookLoadPackage
+import dev.nebula.glass.hook.xp.XC_MethodHook
+import dev.nebula.glass.hook.xp.XposedBridge
+import dev.nebula.glass.hook.xp.XC_LoadPackage
 import dev.nebula.glass.GlassSettings
 
 /**
@@ -147,7 +147,7 @@ class SystemAppIcons : IXposedHookLoadPackage {
     }
 
     private fun context(): Context? {
-        val app = try { android.app.AndroidAppHelper.currentApplication() } catch (_: Throwable) { null } ?: return null
+        val app = try { HookContext.application() } catch (_: Throwable) { null } ?: return null
         if (!attached) {
             attached = true
             main.post { try { HookSettings.attach(app) } catch (t: Throwable) { Log.w(TAG, "system icon settings", t) } }

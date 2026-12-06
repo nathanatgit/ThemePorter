@@ -5,12 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.util.Log
-import de.robv.android.xposed.XSharedPreferences
+import io.github.libxposed.api.XposedInterface
 import dev.nebula.glass.GlassSettings
 
 /**
- * Hook-process side of [GlassSettings]: loads the saved settings at hook time through Vector's
- * XSharedPreferences, then follows live changes broadcast by the settings app.
+ * Hook-process side of [GlassSettings]: loads the saved settings at hook time from the module's remote
+ * preferences (libxposed API 102, written by the settings app through XposedService), then follows live
+ * changes broadcast by the settings app.
  * Kept out of [GlassSettings] because the settings app has no Xposed classes at runtime.
  */
 object HookSettings {
@@ -18,16 +19,18 @@ object HookSettings {
     private var loaded = false
     private var attached = false
 
+    /** Set by [NebulaModule] when the framework loads the module into this process. */
+    @Volatile var module: XposedInterface? = null
+
     /** Load saved settings once per process. Safe to call from every hook's handleLoadPackage. */
     fun load() {
         if (loaded) return
         loaded = true
         try {
-            val p = XSharedPreferences(GlassSettings.PKG, GlassSettings.PREFS)
-            p.reload()
-            val json = p.getString(GlassSettings.KEY, null)
+            val m = module ?: run { Log.w(TAG, "settings load: module not attached, using defaults"); return }
+            val json = m.getRemotePreferences(GlassSettings.PREFS).getString(GlassSettings.KEY, null)
             GlassSettings.update(json)
-            Log.i(TAG, "settings loaded: readable=${p.file.canRead()} saved=${json != null}")
+            Log.i(TAG, "settings loaded: saved=${json != null}")
         } catch (t: Throwable) {
             Log.w(TAG, "settings load failed, using defaults", t)
         }

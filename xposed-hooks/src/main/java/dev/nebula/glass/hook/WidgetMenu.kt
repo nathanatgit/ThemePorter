@@ -1,5 +1,6 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.xp.XposedHelpers
 import android.app.AlertDialog
 import android.appwidget.AppWidgetHostView
 import android.content.Context
@@ -115,7 +116,7 @@ object WidgetMenu {
                 rowLp.height = th
                 row.layoutParams = rowLp
                 list.layoutParams?.let { if (it.height > 0) { it.height += th + hair; list.layoutParams = it } }
-                val above = try { de.robv.android.xposed.XposedHelpers.getBooleanField(popup, "mIsAboveIcon") } catch (_: Throwable) { false }
+                val above = try { XposedHelpers.getBooleanField(popup, "mIsAboveIcon") } catch (_: Throwable) { false }
                 if (above) popup.translationY -= th + hair
                 Log.i(TAG, "widget menu row sized ${th}px above=$above")
                 return false
@@ -124,8 +125,8 @@ object WidgetMenu {
     }
 
     private fun close(popup: View) {
-        try { de.robv.android.xposed.XposedHelpers.callMethod(popup, "close", false); return } catch (_: Throwable) {}
-        try { de.robv.android.xposed.XposedHelpers.callMethod(popup, "close"); return } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(popup, "close", false); return } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(popup, "close"); return } catch (_: Throwable) {}
         (popup.parent as? ViewGroup)?.removeView(popup)
     }
 

@@ -17,11 +17,11 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
-import de.robv.android.xposed.IXposedHookLoadPackage
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import dev.nebula.glass.hook.xp.IXposedHookLoadPackage
+import dev.nebula.glass.hook.xp.XC_MethodHook
+import dev.nebula.glass.hook.xp.XposedBridge
+import dev.nebula.glass.hook.xp.XposedHelpers
+import dev.nebula.glass.hook.xp.XC_LoadPackage
 import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.GlassSkin
 import dev.nebula.glass.IconAppearance
