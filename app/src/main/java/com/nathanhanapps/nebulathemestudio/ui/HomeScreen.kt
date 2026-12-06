@@ -37,12 +37,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -140,6 +151,85 @@ private fun SettingsTab(
                 SettingRow(L("Import settings"), L("Also reads nebulaColorize backups"), R.drawable.ic_import, 0xFF8E8E93, onClick = onImport)
             }
         }
+        item { SectionLabel(L("About")) }
+        item { AboutCard() }
+    }
+}
+
+/** This project: the Nebula Theme Studio branch of the ThemePorter repository. */
+private const val GITHUB_URL = "https://github.com/nathanatgit/ThemePorter/tree/nebula-theme-studio"
+
+
+/**
+ * App version, update check and the project's GitHub page. "Check for updates" is the app's only network access:
+ * one request to GitHub's releases API, made only when tapped ([UpdateCheck]); a found update opens its release page.
+ */
+@Composable
+private fun AboutCard() {
+    val ctx = LocalContext.current
+    val info = remember(ctx) {
+        try { ctx.packageManager.getPackageInfo(ctx.packageName, 0) } catch (_: Exception) { null }
+    }
+    val versionName = info?.versionName ?: "?"
+    val version = if (info == null) "?" else "$versionName (${info.longVersionCode})"
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<UpdateCheck.Result?>(null) }
+    var support by remember { mutableStateOf(false) }
+    if (support) SupportDialog { support = false }
+    val open = { url: String ->
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            // No browser installed: nothing to open.
+        }
+    }
+    GroupCard {
+        SettingRow(L("Version"), icon = R.drawable.ic_info, badgeColor = 0xFF8E8E93, trailingText = version)
+        RowDivider()
+        val found = result as? UpdateCheck.Result.Available
+        SettingRow(
+            title = L("Check for updates"),
+            subtitle = when {
+                checking -> L("Checking GitHub…")
+                found != null -> L("New version available · tap to open")
+                result is UpdateCheck.Result.UpToDate -> L("You have the latest version")
+                result is UpdateCheck.Result.Failed -> L("Could not reach GitHub")
+                else -> L("Asks GitHub for a newer release")
+            },
+            icon = R.drawable.ic_import,
+            badgeColor = 0xFF0A84FF,
+            trailingText = found?.let { "v${it.version}" },
+            onClick = {
+                when {
+                    checking -> Unit
+                    found != null -> open(found.url)
+                    else -> {
+                        checking = true
+                        scope.launch {
+                            result = withContext(Dispatchers.IO) { UpdateCheck.check(versionName) }
+                            checking = false
+                        }
+                    }
+                }
+            },
+        )
+        RowDivider()
+        SettingRow(
+            title = L("Support"),
+            subtitle = L("WeChat Pay"),
+            icon = R.drawable.ic_heart,
+            badgeColor = 0xFF07C160,
+            onClick = { support = true },
+        )
+        RowDivider()
+        SettingRow(
+            title = "GitHub",
+            subtitle = "nathanatgit/ThemePorter · nebula-theme-studio",
+            icon = R.drawable.ic_github,
+            badgeColor = 0xFF24292F,
+            onClick = { open(GITHUB_URL) },
+        )
     }
 }
 

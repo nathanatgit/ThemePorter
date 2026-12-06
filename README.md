@@ -9,7 +9,7 @@ An Xposed module that reshapes the NebulaAIOS interface on ZTE / nubia phones. I
 
 It replaces both earlier projects in this repository: the [nebulaColorize](https://github.com/nathanatgit/ThemePorter/tree/nebula-colorize) glass module, and the icon handling of [Theme Porter](https://github.com/nathanatgit/ThemePorter/tree/master). Theme Porter is still the tool to use if you have no root, because it builds a normal `.zmtp` theme.
 
-It needs **Vector or LSPosed**. Without the module enabled, the app still opens and keeps its settings, but nothing on the phone changes. Everything runs offline: the app has no Internet permission.
+It needs **Vector or LSPosed**. Without the module enabled, the app still opens and keeps its settings, but nothing on the phone changes. Everything runs offline. The only network request is **Check for updates** (Settings → About), which asks GitHub for a newer release only when you tap it.
 
 **Download:** [latest release](https://github.com/nathanatgit/ThemePorter/releases/latest) (v1.1.1).
 

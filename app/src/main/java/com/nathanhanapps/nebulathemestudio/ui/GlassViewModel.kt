@@ -87,7 +87,10 @@ class GlassViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.update { it.copy(previewTick = it.previewTick + 1) }
     }
 
+    private val moduleStatus: (Boolean) -> Unit = { active -> mutableState.update { it.copy(hooksCanRead = active) } }
+
     init {
+        store.addStatusListener(moduleStatus)
         LightSourceController.addRedraw(tiltRedraw)
         LightSourceController.start(app) { resumed && mutableState.value.config.anySensor() }
         loadWallpaper()
@@ -95,6 +98,7 @@ class GlassViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         LightSourceController.removeRedraw(tiltRedraw)
+        store.removeStatusListener(moduleStatus)
         super.onCleared()
     }
 

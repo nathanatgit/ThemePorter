@@ -5,7 +5,8 @@ plugins {
 
 android {
     namespace = "com.nathanhanapps.nebulathemestudio"
-    compileSdk = 36
+    // 37: io.github.libxposed:service 102 requires it (targetSdk stays 36).
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.nathanhanapps.nebulathemestudio"
@@ -71,6 +72,8 @@ android {
             "META-INF/NOTICE",
             "META-INF/NOTICE.txt",
         )
+        // Module entry list, module.prop and scope.list for the libxposed (API 102) loader.
+        resources.merges += "META-INF/xposed/*"
     }
 }
 
@@ -78,6 +81,12 @@ dependencies {
     implementation(project(":core-glass"))
     implementation(project(":core-porter"))
     implementation(project(":xposed-hooks"))
+    // Talks to LSPosed / Vector from the app: module status and the remote preferences the hooks read.
+    implementation("io.github.libxposed:service:102.0.0")
+    // Library classes for R8 only (the hooks' XposedModule entry); never imported from :app code.
+    compileOnly("io.github.libxposed:api:102.0.0")
+    // Offline QR encoder for the Support (WeChat Pay) code in About.
+    implementation("com.google.zxing:core:3.5.3")
 
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.activity:activity-compose:1.10.1")

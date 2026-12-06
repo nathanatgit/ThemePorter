@@ -23,6 +23,6 @@ Follow every rule, invariant, and verification gate in `AGENTS.md` and `docs/MER
 
 ## 3. Strict Guardrails
 - **Never** import `androidx.*` / Compose / `R.*` inside `:core-glass` or `:xposed-hooks`.
-- **Never** import `de.robv.android.xposed.*` inside `:app` or `:core-porter`.
+- **Never** import `io.github.libxposed.api.*` or `dev.nebula.glass.hook.*` inside `:app` or `:core-porter` (`io.github.libxposed.service.*` is allowed in `:app`).
 - **Never** stage or commit files under `docs/screenshots/`, `docs/reference/`, `analysis/apk/`, or `analysis/work/`.
 - Before finishing any task, update the corresponding task row in `docs/MERGE_PLAN.md` with verification command results and commit/branch info.

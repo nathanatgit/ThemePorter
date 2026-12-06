@@ -6,6 +6,8 @@
     <permission
         android:name="com.nathanhanapps.nebulathemestudio.permission.SETTINGS"
         android:protectionLevel="signature" />
+    <!-- Only for "Check for updates" (About): one GitHub releases API request, made when the user taps it. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="com.nathanhanapps.nebulathemestudio.permission.SETTINGS" />
 
     <!--
@@ -35,6 +37,7 @@
 
     <application
         android:allowBackup="false"
+        android:description="@string/xposed_description"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/studio_app_name"
         android:largeHeap="true"
@@ -42,14 +45,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.NebulaThemeStudio">
 
-        <meta-data android:name="xposedmodule" android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="Nebula Studio: Liquid Glass and iOS-style icons for NebulaAIOS" />
-        <meta-data android:name="xposedminversion" android:value="82" />
-        <meta-data android:name="xposedscope" android:resource="@array/scope" />
-        <!-- Lets the app write MODE_WORLD_READABLE prefs that Vector serves to the hooks (XSharedPreferences). -->
-        <meta-data android:name="xposedsharedprefs" android:value="true" />
+        <!-- Xposed module metadata lives in META-INF/xposed/ (libxposed API 102); the module description
+             shown by LSPosed / Vector is android:description below. -->
 
         <activity
             android:name=".MainActivity"

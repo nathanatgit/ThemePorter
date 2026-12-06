@@ -2,18 +2,14 @@
 -dontwarn org.bouncycastle.**
 -dontwarn javax.annotation.**
 
-# Xposed API is compileOnly (provided by Vector/LSPosed inside host processes).
--dontwarn de.robv.android.xposed.**
-# android.app.AndroidAppHelper is in the same Xposed API jar (used by SystemUiPanels' screen capture).
--dontwarn android.app.AndroidAppHelper
-
-# Preserve all Xposed hook entry points listed in assets/xposed_init and hook classes.
--keep class * implements de.robv.android.xposed.IXposedHookLoadPackage {
+# libxposed API 102 is compileOnly (provided by LSPosed / Vector inside host processes).
+-dontwarn io.github.libxposed.annotation.**
+# FingerprintManager left the public SDK in android-37 (compileSdk); it still exists on Android 16 devices
+# (LockArrange checks enrolled prints through it).
+-dontwarn android.hardware.fingerprint.FingerprintManager
+-adaptresourcefilecontents META-INF/xposed/java_init.list
+# The entry class named in META-INF/xposed/java_init.list (kept unobfuscated so logs stay readable).
+-keep public class * extends io.github.libxposed.api.XposedModule {
     public <init>();
-    public void handleLoadPackage(de.robv.android.xposed.callbacks.XC_LoadPackage$LoadPackageParam);
-}
--keep class * implements de.robv.android.xposed.IXposedHookZygoteInit {
-    public <init>();
-    public void initZygote(de.robv.android.xposed.IXposedHookZygoteInit$StartupParam);
 }
 -keep class dev.nebula.glass.hook.** { *; }

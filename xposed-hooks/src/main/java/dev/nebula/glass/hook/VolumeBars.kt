@@ -4,7 +4,7 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.view.View
-import de.robv.android.xposed.XposedHelpers
+import dev.nebula.glass.hook.xp.XposedHelpers
 import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.GlassSkin
 import dev.nebula.glass.Looks

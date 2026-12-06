@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="studio_app_name">Nebula Theme Studio</string>
+    <string name="xposed_description">Nebula Studio: Liquid Glass and iOS-style icons for NebulaAIOS</string>
     <string name="tab_themes">Themes</string>
     <string name="tab_liquid_glass">Liquid Glass</string>
     <string name="tab_apply_sync">Apply &amp; Sync</string>
