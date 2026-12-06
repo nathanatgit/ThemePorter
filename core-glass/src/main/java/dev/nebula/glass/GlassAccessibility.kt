@@ -18,18 +18,6 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 
-/** 无障碍渲染模式 */
-enum class GlassAccessibilityMode {
-    /** 跟随系统设置：高对比度文字开启时自动退化为不透明材质 */
-    AUTO,
-
-    /** 始终使用完整玻璃效果（忽略系统无障碍设置） */
-    FORCE_FULL,
-
-    /** 始终使用不透明降级材质（调试或宿主自行接管无障碍逻辑时使用） */
-    FORCE_OPAQUE
-}
-
 object GlassAccessibility {
 
     /**
@@ -47,6 +35,19 @@ object GlassAccessibility {
         } catch (_: Exception) {
             false
         }
+    }
+
+    @Volatile private var reducedAt = Long.MIN_VALUE / 2
+    @Volatile private var reduced = false
+
+    /**
+     * [prefersReducedTransparency] read at most every 5 s: draw paths call this per frame, and each uncached read is
+     * a settings provider query.
+     */
+    fun reducedTransparency(context: Context): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - reducedAt > 5000) { reducedAt = now; reduced = prefersReducedTransparency(context) }
+        return reduced
     }
 
     /**

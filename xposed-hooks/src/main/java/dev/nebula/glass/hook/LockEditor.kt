@@ -1,5 +1,7 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.SYSTEMUI
+import dev.nebula.glass.hook.Host.TAG
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
@@ -42,7 +44,6 @@ import dev.nebula.glass.WallpaperFilter
 import dev.nebula.glass.applyStyle
 import dev.nebula.glass.ui.L
 import java.util.WeakHashMap
-import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -58,8 +59,6 @@ import kotlin.math.roundToInt
  */
 internal object LockEditor {
     const val ACTIVITY = "com.zte.mifavor.keyguard.personalclock.MyDepthLockScreenEditActivity"
-    private const val TAG = "NebulaGlass"
-    private const val SYSTEMUI = "com.android.systemui"
 
     const val CLOCK = 0
     const val DATE = 1
@@ -68,7 +67,6 @@ internal object LockEditor {
     private val BORDERS = listOf("clock_border", "owner_info_border", "widgetEditorView", "top_image_border", "bottom_image_border")
 
     private val sessions = WeakHashMap<Activity, Session>()
-    private val io = Executors.newSingleThreadExecutor()
 
     fun currentDraft(a: Activity): LockLayout? = sessions[a]?.draft
 
@@ -95,7 +93,7 @@ internal object LockEditor {
     private fun save(a: Activity, layout: LockLayout) {
         val resolver = a.applicationContext.contentResolver
         val values = Bundle().apply { putString(LockLayout.KEY_LAYOUT, layout.toJson().toString()) }
-        io.execute {
+        dev.nebula.glass.Workers.io.execute {
             try {
                 resolver.call(Uri.parse("content://${GlassSettings.LAYOUT_AUTHORITY}"), LockLayout.CALL_SAVE_LAYOUT, null, values)
             } catch (t: Throwable) { Log.e(TAG, "saving the lock layout", t) }

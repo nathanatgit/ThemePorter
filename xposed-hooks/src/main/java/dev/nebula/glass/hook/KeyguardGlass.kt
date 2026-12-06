@@ -1,9 +1,8 @@
 package dev.nebula.glass.hook
 
-import android.content.BroadcastReceiver
+import dev.nebula.glass.hook.Host.SYSTEMUI
+import dev.nebula.glass.hook.Host.TAG
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -35,7 +34,6 @@ class KeyguardGlass : IXposedHookLoadPackage {
     private val styled: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
     private val widgets: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
     private val shortcuts: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
-    private var switchRegistered = false
     private var backdropWatched = false
     private val glasses = WeakHashMap<View, GlassDrawable>()
     private val bareWidgetBg = ColorDrawable(Color.TRANSPARENT)
@@ -49,13 +47,13 @@ class KeyguardGlass : IXposedHookLoadPackage {
         Log.i(TAG, "keyguard glass: widgetContainer=${widgetContainer != null} affordance=${affordance != null}")
         HookSettings.load()
         GlassSettings.addListener {
-            for (v in widgets.toList()) guard { refreshWidget(v) }
+            for (v in widgets.toList()) guard("keyguard") { refreshWidget(v) }
             for ((v, g) in glasses.entries.toList()) {
-                if (shortcuts.contains(v)) guard { fitShortcut(v, g) }
+                if (shortcuts.contains(v)) guard("keyguard") { fitShortcut(v, g) }
                 g.invalidateSelf()
             }
         }
-        refit = { for ((v, g) in glasses.entries.toList()) if (shortcuts.contains(v)) guard { fitShortcut(v, g) } }
+        refit = { for ((v, g) in glasses.entries.toList()) if (shortcuts.contains(v)) guard("keyguard") { fitShortcut(v, g) } }
         dev.nebula.glass.LightSourceController.addRedraw { for (g in glasses.values.toList()) g.invalidateSelf() }
         try {
             XposedHelpers.findAndHookMethod(View::class.java, "onAttachedToWindow", object : XC_MethodHook() {
@@ -64,9 +62,9 @@ class KeyguardGlass : IXposedHookLoadPackage {
                     try {
                         when {
                             widgetContainer != null && idName(v) == "widget_background" && hasAncestor(v, widgetContainer) ->
-                                v.post { guard { styleWidget(v) } }
+                                v.post { guard("keyguard") { styleWidget(v) } }
                             affordance != null && affordance.isInstance(v) ->
-                                v.post { guard { styleShortcut(v) } }
+                                v.post { guard("keyguard") { styleShortcut(v) } }
                         }
                     } catch (t: Throwable) { Log.e(TAG, "keyguard attach", t) }
                 }
@@ -120,7 +118,7 @@ class KeyguardGlass : IXposedHookLoadPackage {
                 override fun onLayoutChange(x: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
                     if (r - l <= 0) return
                     x.removeOnLayoutChangeListener(this)
-                    guard { styleShortcut(x) }
+                    guard("keyguard") { styleShortcut(x) }
                 }
             })
             return
@@ -178,40 +176,24 @@ class KeyguardGlass : IXposedHookLoadPackage {
     }
 
     private fun registerSwitch(ctx: Context) {
-        if (switchRegistered) return
-        switchRegistered = true
         HookSettings.attach(ctx)
-        ctx.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                val glass = when (i.getStringExtra("mode")) { "glass" -> true; "stock" -> false; else -> return }
-                enabled = glass
-                if (!glass) {
-                    for ((v, d) in originals.entries.toList()) { v.background = d }
-                    styled.clear()
-                } else {
-                    for (v in originals.keys.toList()) {
-                        if (idName(v) == "widget_background") refreshWidget(v) else styleShortcut(v)
-                    }
+        registerModeSwitch(ctx, SWITCH) { i ->
+            val glass = i.glassMode() ?: return@registerModeSwitch
+            enabled = glass
+            if (!glass) {
+                for ((v, d) in originals.entries.toList()) { v.background = d }
+                styled.clear()
+            } else {
+                for (v in originals.keys.toList()) {
+                    if (idName(v) == "widget_background") refreshWidget(v) else styleShortcut(v)
                 }
-                Log.i(TAG, "keyguard mode=${if (glass) "glass" else "stock"}")
             }
-        }, IntentFilter(SWITCH), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+            Log.i(TAG, "keyguard mode=${if (glass) "glass" else "stock"}")
+        }
     }
-
-    private fun hasAncestor(v: View, cls: Class<*>): Boolean {
-        var p: ViewParent? = v.parent
-        while (p != null) { if (cls.isInstance(p)) return true; p = p.parent }
-        return false
-    }
-
-    private fun idName(v: View): String? = try {
-        if (v.id == View.NO_ID) null else v.resources.getResourceEntryName(v.id)
-    } catch (_: Exception) { null }
 
     companion object {
-        private const val TAG = "NebulaGlass"
         private var installed = false
-        private const val SYSTEMUI = "com.android.systemui"
         const val SWITCH = "${GlassSettings.PKG}.KEYGUARD"
 
         private val circles = java.util.WeakHashMap<View, Float>()
@@ -225,10 +207,6 @@ class KeyguardGlass : IXposedHookLoadPackage {
             if (kotlin.math.abs(px - shortcutSize) < 1f) return
             shortcutSize = px
             refit?.invoke()
-        }
-
-        private inline fun guard(block: () -> Unit) {
-            try { block() } catch (t: Throwable) { Log.e(TAG, "keyguard", t) }
         }
     }
 }

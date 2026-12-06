@@ -2,6 +2,12 @@
 
 package com.nathanhanapps.nebulathemestudio.ui
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.layout.widthIn
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.nathanhanapps.nebulathemestudio.ui.liquid.LiquidBottomTab
+import com.nathanhanapps.nebulathemestudio.ui.liquid.LiquidBottomTabs
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,8 +37,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,6 +65,9 @@ import com.nathanhanapps.nebulathemestudio.R
 import dev.nebula.glass.IconAppearance
 import dev.nebula.glass.ui.L
 
+/** Space under a hub page's last row for the floating tab bar. */
+private val TabBarRoom = 112.dp
+
 /** The hub's two tabs: what is switched on, and how it looks. */
 enum class HubTab { STYLE, SETTINGS }
 
@@ -79,26 +86,34 @@ fun HomeScreen(
     onExport: () -> Unit,
     onImport: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) {
+    // The page scrolls under a floating Liquid Glass tab bar that refracts it.
+    val pageBackdrop = rememberLayerBackdrop()
+    // LiquidBottomTabs watches the index through snapshotFlow: give it one lambda that reads state.
+    val tabNow = rememberUpdatedState(tab)
+    val selectedIndex = remember { { tabNow.value.ordinal } }
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().layerBackdrop(pageBackdrop)) {
             when (tab) {
                 HubTab.STYLE -> StyleTab(glass, icons, glassViewModel, onOpenIcons, onOpenPart)
                 HubTab.SETTINGS -> SettingsTab(glass, onTogglePart, onRestart, onExport, onImport)
             }
         }
-        NavigationBar {
-            NavigationBarItem(
-                selected = tab == HubTab.STYLE,
-                onClick = { onTab(HubTab.STYLE) },
-                icon = { Icon(painterResource(R.drawable.ic_drop), contentDescription = null) },
-                label = { Text(L("Style")) },
-            )
-            NavigationBarItem(
-                selected = tab == HubTab.SETTINGS,
-                onClick = { onTab(HubTab.SETTINGS) },
-                icon = { Icon(painterResource(R.drawable.ic_tune), contentDescription = null) },
-                label = { Text(L("Settings")) },
-            )
+        LiquidBottomTabs(
+            selectedTabIndex = selectedIndex,
+            onTabSelected = { onTab(HubTab.entries[it]) },
+            backdrop = pageBackdrop,
+            tabsCount = HubTab.entries.size,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                .padding(start = 24.dp, end = 24.dp, bottom = 12.dp).widthIn(max = 260.dp),
+        ) {
+            LiquidBottomTab(onClick = { onTab(HubTab.STYLE) }) {
+                Icon(painterResource(R.drawable.ic_drop), contentDescription = null, modifier = Modifier.size(24.dp))
+                Text(L("Style"), style = MaterialTheme.typography.labelSmall)
+            }
+            LiquidBottomTab(onClick = { onTab(HubTab.SETTINGS) }) {
+                Icon(painterResource(R.drawable.ic_tune), contentDescription = null, modifier = Modifier.size(24.dp))
+                Text(L("Settings"), style = MaterialTheme.typography.labelSmall)
+            }
         }
     }
 }
@@ -123,7 +138,7 @@ private fun SettingsTab(
     onExport: () -> Unit,
     onImport: () -> Unit,
 ) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = TabBarRoom)) {
         item { HubHeader(glass, onRestart) }
         item { SectionLabel(L("Parts")) }
         item {
@@ -256,7 +271,7 @@ private fun StyleTab(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
     )
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = TabBarRoom)) {
         item {
             Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

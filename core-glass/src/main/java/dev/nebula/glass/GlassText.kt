@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
-import java.util.concurrent.Executors
 import kotlin.math.max
 
 /**
@@ -312,7 +311,7 @@ class GlassText {
         private const val SMALL_BODY = 0.66f
         /** Share of the lit edge small text keeps. */
         private const val SMALL_EDGE = 0.75f
-        private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "NebulaGlassSdf").apply { isDaemon = true } }
+        private val worker = Workers.serial("NebulaGlassSdf")
         private val main = Handler(Looper.getMainLooper())
 
         // Upstream TEXT_LENS_AGSL, unchanged.

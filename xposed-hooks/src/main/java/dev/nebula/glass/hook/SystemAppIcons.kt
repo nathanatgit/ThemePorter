@@ -156,7 +156,7 @@ class SystemAppIcons : IXposedHookLoadPackage {
     }
 
     private companion object {
-        const val TAG = "NebulaGlass"
+        const val TAG = Host.TAG
         const val SIZE = 192
         const val WAIT_MS = 250L
         /** On the main thread a frame matters more than one styled icon: wait less, show it next time. */

@@ -1,5 +1,6 @@
 package com.nathanhanapps.nebulathemestudio.ui
 
+import com.nathanhanapps.nebulathemestudio.ui.liquid.GlassToggle
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,7 +23,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -68,6 +68,8 @@ data class StudioPart(
                 listOf(GlassSurface.FOLDER), GlassSurface.FOLDER),
             StudioPart(L("Long-press menu"), L("App and home screen menus"), R.drawable.ic_more, 0xFFBF5AF2,
                 listOf(GlassSurface.POPUP), null),
+            StudioPart(L("System apps"), L("Tab bars, search, buttons and menus in stock apps"), R.drawable.ic_phone, 0xFF30D158,
+                listOf(GlassSurface.SYSTEM_APPS), GlassSurface.SYSTEM_APPS),
         )
 
         fun forScope(s: GlassSurface?): StudioPart? = s?.let { scope -> all.firstOrNull { it.scope == scope.lookKey } }
@@ -173,7 +175,7 @@ fun SettingRow(
         if (trailingText != null) {
             Text(trailingText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
-        if (checked != null && onCheckedChange != null) Switch(checked = checked, onCheckedChange = onCheckedChange)
+        if (checked != null && onCheckedChange != null) GlassToggle(checked = checked, onCheckedChange = onCheckedChange)
         if (onClick != null) {
             Icon(painterResource(R.drawable.ic_chevron), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
         }

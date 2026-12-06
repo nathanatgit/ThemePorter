@@ -227,6 +227,16 @@ class GlassViewModel(application: Application) : AndroidViewModel(application) {
         app.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    /** Stock system apps the module is not yet allowed into (empty when all are in, or the framework is not bound). */
+    fun missingAppScope(): List<String> = store.missingScope(GlassSettings.SYSTEM_APPS)
+
+    /** Asks Vector to add the missing stock apps to the module's scope; [done] gets whether it approved. */
+    fun requestAppScope(done: (Boolean) -> Unit) {
+        val missing = missingAppScope()
+        if (missing.isEmpty()) return done(true)
+        store.requestScope(missing, done)
+    }
+
     fun setLock(transform: LockLayout.() -> LockLayout) {
         store.setLock(store.lock.transform())
         syncFromStore()

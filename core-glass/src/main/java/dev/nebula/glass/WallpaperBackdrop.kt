@@ -18,7 +18,6 @@ import android.util.Log
 import android.view.View
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.Executors
 
 /**
  * Backdrop source 2: the static system or lock-screen wallpaper, painted in screen coordinates.
@@ -30,7 +29,7 @@ class WallpaperBackdrop(
     private val which: Int = WallpaperManager.FLAG_SYSTEM,
     private val preBlurPx: Float = 0f,
     private val downscale: Int = 1,
-) : View(context) {
+) : OffscreenView(context) {
     private val listeners = ArrayList<() -> Unit>()
 
     fun addListener(l: () -> Unit) { listeners.add(l) }
@@ -61,12 +60,6 @@ class WallpaperBackdrop(
     init {
         val dm = context.resources.displayMetrics
         layoutTo(dm.widthPixels, dm.heightPixels)
-    }
-
-    fun layoutTo(width: Int, height: Int) {
-        if (width == this.width && height == this.height) return
-        measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-        layout(0, 0, width, height)
     }
 
     private var retries = 0
@@ -106,13 +99,15 @@ class WallpaperBackdrop(
             var result: Bitmap? = null
             var live = false
             var exactCrop = false
+            // The pre-blurred copy ends at a quarter size anyway: decode at half (a quarter of the peak memory).
+            val sample = if (preBlurPx > 0f) maxOf(2, downscale) else downscale
             try {
                 if (which == WallpaperManager.FLAG_LOCK) {
-                    val nubia = decodeNubiaLockCrop(downscale)
+                    val nubia = decodeNubiaLockCrop(sample)
                     if (nubia != null) {
                         live = nubia.first
                         if (!live && nubia.second != null) {
-                            result = if (preBlurPx > 0f) preBlur(nubia.second!!, preBlurPx) else nubia.second
+                            result = if (preBlurPx > 0f) preBlur(nubia.second!!, preBlurPx, sample) else nubia.second
                             exactCrop = true
                         }
                     }
@@ -120,9 +115,9 @@ class WallpaperBackdrop(
                 if (result == null && !live) {
                     live = wm.wallpaperInfo != null && which != WallpaperManager.FLAG_LOCK
                     if (!live) {
-                        val decoded = decodeFile(downscale)
+                        val decoded = decodeFile(sample)
                         if (decoded != null) {
-                            result = if (preBlurPx > 0f) preBlur(decoded, preBlurPx) else decoded
+                            result = if (preBlurPx > 0f) preBlur(decoded, preBlurPx, sample).also { decoded.recycle() } else decoded
                         } else {
                             val shared = ((wm.getDrawable(which) ?: wm.drawable) as? BitmapDrawable)?.bitmap
                                 ?.takeIf { !it.isRecycled }
@@ -390,10 +385,13 @@ class WallpaperBackdrop(
             sharedBlurred ?: WallpaperBackdrop(context.applicationContext, preBlurPx = 40f).also { sharedBlurred = it; it.start() }
 
         /** [src] shrunk by 4 and box-blurred by about [radiusPx] (full-size px); draw it scaled back up. */
-        @JvmStatic fun preBlur(src: Bitmap, radiusPx: Float): Bitmap {
-            val w = maxOf(1, src.width / 4)
-            val h = maxOf(1, src.height / 4)
-            val small = Bitmap.createScaledBitmap(src, w, h, true).copy(Bitmap.Config.ARGB_8888, true)
+        /** [src] at a quarter of full size, box-blurred by [radiusPx] (full-size px); [srcScale] = how far [src] is already shrunk. */
+        @JvmStatic fun preBlur(src: Bitmap, radiusPx: Float, srcScale: Int = 1): Bitmap {
+            val w = maxOf(1, src.width * srcScale / 4)
+            val h = maxOf(1, src.height * srcScale / 4)
+            val scaled = Bitmap.createScaledBitmap(src, w, h, true)
+            val small = if (scaled !== src && scaled.isMutable && scaled.config == Bitmap.Config.ARGB_8888) scaled
+                else scaled.copy(Bitmap.Config.ARGB_8888, true).also { if (scaled !== src) scaled.recycle() }
             val px = IntArray(w * h)
             small.getPixels(px, 0, w, 0, 0, w, h)
             val r = maxOf(1, (radiusPx / 4f / 1.73f).toInt())
@@ -445,6 +443,6 @@ class WallpaperBackdrop(
             pageX = nx; pageY = ny
             for (b in listOfNotNull(shared, sharedBlurred)) b.changed()
         }
-        private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "NebulaWallpaper").apply { isDaemon = true } }
+        private val worker = Workers.serial("NebulaWallpaper")
     }
 }

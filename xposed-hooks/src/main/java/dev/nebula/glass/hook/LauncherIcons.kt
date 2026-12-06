@@ -1,5 +1,7 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.LAUNCHER
+import dev.nebula.glass.hook.Host.TAG
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -70,7 +72,8 @@ class LauncherIcons : IXposedHookLoadPackage {
     private val views: MutableSet<TextView> = Collections.newSetFromMap(WeakHashMap())
     /** The drawable most recently passed to each view's setIcon (its compound drawable may be applied later). */
     private val lastIcon = WeakHashMap<TextView, Any>()
-    private val recordedAt = WeakHashMap<View, Long>()
+    /** Clear icons whose lens recorded; re-recorded when a page move shifts them. */
+    private val moves = MoveWatch("icons", active = { clearActive() }) { it.invalidate() }
     private val roots: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
     private val lenses = WeakHashMap<View, LensGlass>()
     private val skin = GlassSkin()
@@ -127,12 +130,12 @@ class LauncherIcons : IXposedHookLoadPackage {
         if (setIcon == null || drawInternal == null || bitmapField == null) return
 
         HookSettings.load()
-        GlassSettings.addListener { guard { onSettingsChanged() } }
-        LightSourceController.addRedraw { guard { invalidateVisible() } }
+        GlassSettings.addListener { guard("icons") { onSettingsChanged() } }
+        LightSourceController.addRedraw { guard("icons") { invalidateVisible() } }
 
         XposedBridge.hookMethod(setIcon, object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
-                guard {
+                guard("icons") {
                     val tv = p.thisObject as TextView
                     p.args[0]?.let { lastIcon[tv] = it }
                     // Nubia calls setIcon *before* setItemInfo(info): the tag may still be the recycled view's previous
@@ -144,7 +147,7 @@ class LauncherIcons : IXposedHookLoadPackage {
         bubble.declaredMethods.firstOrNull { it.name == "setItemInfo" && it.parameterTypes.size == 1 }?.let { m ->
             XposedBridge.hookMethod(m, object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
-                    guard {
+                    guard("icons") {
                         val tv = p.thisObject as TextView
                         remember(tv, lastIcon[tv] ?: tv.compoundDrawables[1], p.args[0], overwrite = true)
                     }
@@ -162,7 +165,7 @@ class LauncherIcons : IXposedHookLoadPackage {
         Log.i(TAG, "icons: itemInfo=${itemInfo?.name} newIcon=${newIcon?.name}")
         if (newIcon != null) XposedBridge.hookMethod(newIcon, object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
-                guard {
+                guard("icons") {
                     val d = p.result ?: return@guard
                     val cn = ownerOf(p.thisObject) ?: return@guard
                     bitmapOf(d)?.let { owners[it] = cn }
@@ -171,12 +174,12 @@ class LauncherIcons : IXposedHookLoadPackage {
         })
         XposedBridge.hookMethod(drawInternal, object : XC_MethodHook() {
             override fun beforeHookedMethod(p: MethodHookParam) {
-                guard { if (drawStyled(p.thisObject, p.args[0] as Canvas, p.args[1] as Rect)) p.result = null }
+                guard("icons") { if (drawStyled(p.thisObject, p.args[0] as Canvas, p.args[1] as Rect)) p.result = null }
             }
         })
         XposedHelpers.findAndHookMethod(bubble, "onDraw", Canvas::class.java, object : XC_MethodHook() {
             override fun beforeHookedMethod(p: MethodHookParam) {
-                guard { drawPlate(p.thisObject as TextView, p.args[0] as Canvas) }
+                guard("icons") { drawPlate(p.thisObject as TextView, p.args[0] as Canvas) }
             }
 
             override fun afterHookedMethod(p: MethodHookParam) { plated = null }
@@ -186,7 +189,7 @@ class LauncherIcons : IXposedHookLoadPackage {
                 Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(p: MethodHookParam) {
-                        if (workspace.isInstance(p.thisObject) && clearActive()) guard { invalidateVisible() }
+                        if (workspace.isInstance(p.thisObject) && clearActive()) guard("icons") { invalidateVisible() }
                     }
                 })
         }
@@ -197,7 +200,7 @@ class LauncherIcons : IXposedHookLoadPackage {
                 launcher = WeakReference(a)
                 val pending = pendingEditor ?: return
                 pendingEditor = null
-                a.window.decorView.post { guard { openByAction(a, pending) } }
+                a.window.decorView.post { guard("icons") { openByAction(a, pending) } }
             }
         })
         hookOptionsMenu(cl)
@@ -222,14 +225,14 @@ class LauncherIcons : IXposedHookLoadPackage {
         }
         XposedBridge.hookMethod(m, object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
-                guard {
+                guard("icons") {
                     val entry = p.result ?: return@guard
                     val icon = entry.javaClass.getMethod("getIcon").invoke(entry) ?: return@guard
                     val task = p.args[0] ?: return@guard
                     val key = task.javaClass.getField("key").get(task) ?: return@guard
                     val cn = key.javaClass.getMethod("getComponent").invoke(key) as? ComponentName ?: return@guard
                     val bmp = bitmapOf(icon) ?: return@guard
-                    mainHandler.post { guard { if (!owners.containsKey(bmp)) owners[bmp] = cn } }
+                    mainHandler.post { guard("icons") { if (!owners.containsKey(bmp)) owners[bmp] = cn } }
                 }
             }
         })
@@ -428,9 +431,8 @@ class LauncherIcons : IXposedHookLoadPackage {
                 if (!source.isLive && source.bitmap != null) {
                     val root = tv.rootView
                     if (root.width > 0 && root.height > 0) source.layoutTo(root.width, root.height)
-                    tv.getLocationOnScreen(loc)
-                    recordedAt[tv] = (loc[0].toLong() shl 32) or (loc[1].toLong() and 0xffffffffL)
-                    watch(root)
+                    moves.recorded(tv)
+                    roots.add(root)
                     val lens = lenses.getOrPut(tv) { Looks.base(Surface.APP_ICONS, tv.context, night) }
                     val preBlurred = st.blur <= 100
                     Looks.style(lens = lens, s = Surface.APP_ICONS, density = dp, originalCornerPx = defaultRadius,
@@ -493,20 +495,6 @@ class LauncherIcons : IXposedHookLoadPackage {
         if (v is ViewGroup) for (i in 0 until v.childCount) invalidateTree(v.getChildAt(i))
     }
 
-    private fun watch(root: View) {
-        if (!roots.add(root)) return
-        root.viewTreeObserver.addOnPreDrawListener {
-            if (clearActive()) guard {
-                for (tv in views) {
-                    if (!tv.isAttachedToWindow || !tv.getGlobalVisibleRect(visible)) continue
-                    tv.getLocationOnScreen(loc)
-                    val now = (loc[0].toLong() shl 32) or (loc[1].toLong() and 0xffffffffL)
-                    if (recordedAt[tv] != null && recordedAt[tv] != now) tv.invalidate()
-                }
-            }
-            true
-        }
-    }
 
     private fun invalidateVisible() {
         for (tv in views) if (tv.isAttachedToWindow && tv.getGlobalVisibleRect(visible)) tv.invalidate()
@@ -517,10 +505,10 @@ class LauncherIcons : IXposedHookLoadPackage {
         attached = true
         HookSettings.attach(context)
         lastStyle = style()
-        restyler = IconRestyler(context.applicationContext) { guard { redrawAll() } }
+        restyler = IconRestyler(context.applicationContext) { guard("icons") { redrawAll() } }
         context.applicationContext.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
-                guard {
+                guard("icons") {
                     val action = i.action ?: return@guard
                     val a = launcher?.get()
                     if (a != null && a.hasWindowFocus()) openByAction(a, action) else pendingEditor = action
@@ -533,7 +521,7 @@ class LauncherIcons : IXposedHookLoadPackage {
     private fun backdrop(context: Context): WallpaperBackdrop =
         blurred ?: WallpaperBackdrop.sharedBlurred(context).also { b ->
             blurred = b
-            b.addListener { guard { invalidateVisible() } }
+            b.addListener { guard("icons") { invalidateVisible() } }
         }
 
     // ---- Editor entry: Nubia's empty-workspace long-press menu ----
@@ -550,7 +538,7 @@ class LauncherIcons : IXposedHookLoadPackage {
         }
         for (m in setups) XposedBridge.hookMethod(m, object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
-                guard { addEditButton(p.thisObject as ViewGroup, p.args[0] as Int, p.args[1] as Int) }
+                guard("icons") { addEditButton(p.thisObject as ViewGroup, p.args[0] as Int, p.args[1] as Int) }
             }
         })
         Log.i(TAG, "icons: edit menu setups=${setups.size}")
@@ -629,7 +617,7 @@ class LauncherIcons : IXposedHookLoadPackage {
                 val a = activityOf(v.context) ?: return@setOnClickListener
                 // Leave edit mode first so the editor works on the real, full-size home screen.
                 a.onBackPressed()
-                v.postDelayed({ guard { open(a) } }, 380)
+                v.postDelayed({ guard("icons") { open(a) } }, 380)
             }
             bar.addView(this, bar.indexOfChild(settings), android.widget.LinearLayout.LayoutParams(settings.layoutParams as android.widget.LinearLayout.LayoutParams))
         }
@@ -698,7 +686,7 @@ class LauncherIcons : IXposedHookLoadPackage {
         }
         XposedBridge.hookMethod(build, object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
-                guard {
+                guard("icons") {
                     @Suppress("UNCHECKED_CAST")
                     val list = p.result as? MutableList<Any?> ?: return@guard
                     val a = p.args[0] as Activity
@@ -720,7 +708,7 @@ class LauncherIcons : IXposedHookLoadPackage {
             var p: View? = v
             while (p != null && !popupClass.isInstance(p)) p = p.parent as? View
             p?.let { runCatching { XposedHelpers.callMethod(it, "close", true) } }
-            guard { openEditor(a) }
+            guard("icons") { openEditor(a) }
             true
         }
         ctor.isAccessible = true
@@ -749,8 +737,6 @@ class LauncherIcons : IXposedHookLoadPackage {
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val LAUNCHER = "com.zte.mifavor.launcher"
         /** Sent by the settings app ("Edit on home screen"); the sender must hold the module's signature permission. */
         const val ACTION_EDIT = GlassSettings.ACTION_EDIT_ICONS
         private const val EDIT_BUTTON = "nebula.iconsButton"
@@ -784,9 +770,5 @@ class LauncherIcons : IXposedHookLoadPackage {
         private fun instanceBitmapField(type: Class<*>): Field? =
             if (type.isPrimitive || type.isArray || type.name.startsWith("java.") || type.name.startsWith("android.")) null
             else allFields(type).firstOrNull { !Modifier.isStatic(it.modifiers) && it.type == Bitmap::class.java }
-
-        private inline fun guard(block: () -> Unit) {
-            try { block() } catch (t: Throwable) { Log.e(TAG, "icons", t) }
-        }
     }
 }

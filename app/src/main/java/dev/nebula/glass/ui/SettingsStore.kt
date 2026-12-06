@@ -67,6 +67,32 @@ class SettingsStore(private val ctx: Context) {
 
     fun isOn(s: Surface) = config.isOn(s)
 
+    /** Of [pkgs], those not in the module's Vector scope; empty when the framework is not bound (unknown). */
+    fun missingScope(pkgs: List<String>): List<String> {
+        val s = service ?: return emptyList()
+        return try { val scope = s.scope.toSet(); pkgs.filter { it !in scope } } catch (t: Throwable) {
+            Log.w(TAG, "scope unavailable", t); emptyList()
+        }
+    }
+
+    /**
+     * Asks the framework to add [pkgs] to the module's scope; Vector shows the user a prompt for each. [done] runs on
+     * the main thread with whether the framework approved (false also when it is not bound).
+     */
+    fun requestScope(pkgs: List<String>, done: (Boolean) -> Unit) {
+        val s = service ?: return done(false)
+        try {
+            s.requestScope(pkgs, object : XposedService.OnScopeEventListener {
+                override fun onScopeRequestApproved(approved: List<String>) { main.post { done(true) } }
+                override fun onScopeRequestFailed(message: String) {
+                    Log.w(TAG, "scope request failed: $message"); main.post { done(false) }
+                }
+            })
+        } catch (t: Throwable) {
+            Log.w(TAG, "scope request failed", t); done(false)
+        }
+    }
+
     fun setOn(surfaces: List<Surface>, on: Boolean) = commit(config.copy(on = config.on + surfaces.associateWith { on }))
 
     fun resetGlobal(night: Boolean) = commit(config.withPreset(night, ThemePreset.ios(night)))

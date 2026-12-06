@@ -1,6 +1,7 @@
 package dev.nebula.glass.hook
 
-import android.content.res.Configuration
+import dev.nebula.glass.hook.Host.BOARD
+import dev.nebula.glass.hook.Host.TAG
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
@@ -164,7 +165,7 @@ class BoardGlass : IXposedHookLoadPackage {
 
     private fun drawSkin(d: Drawable, c: Canvas, t: Target): Boolean {
         val host = t.host.get() ?: return false
-        val night = (host.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val night = GlassSettings.isNight(host.context)
         val st = GlassSettings[Surface.WIDGET_BOARD, night]
         if (!st.enabled) return false
         val g = d as? GradientDrawable
@@ -201,9 +202,8 @@ class BoardGlass : IXposedHookLoadPackage {
     // ---- Refractive cards ----
 
     private val lenses = WeakHashMap<Drawable, dev.nebula.glass.LensGlass>()
-    private val lensAt = WeakHashMap<View, Long>()
-    private val watchedRoots = WeakHashMap<View, Boolean>()
-    private val at = IntArray(2)
+    /** The board scrolls its cards without redrawing them: re-record a card's lens when it moved. */
+    private val moves = MoveWatch("board watch", visibleOnly = false) { it.invalidate() }
     private var scene: BoardScene? = null
 
     /**
@@ -212,24 +212,18 @@ class BoardGlass : IXposedHookLoadPackage {
      * is the same picture, without a GPU blur per card. Not attached; drawn into each card's lens.
      */
     @android.annotation.SuppressLint("ViewConstructor")
-    private class BoardScene(ctx: android.content.Context) : View(ctx) {
+    private class BoardScene(ctx: android.content.Context) : dev.nebula.glass.OffscreenView(ctx) {
         var veil = 0
         /** The board's own opaque page colour when it paints one (dark mode), drawn instead of the wallpaper. */
         var solid = 0
         private val paint = android.graphics.Paint()
-
-        fun layoutTo(w: Int, h: Int) {
-            if (w == width && h == height) return
-            measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-            layout(0, 0, w, h)
-        }
 
         override fun onDraw(c: Canvas) {
             if ((solid ushr 24) == 0xFF) { c.drawColor(solid); return }
             val wp = dev.nebula.glass.WallpaperBackdrop.sharedBlurred(context)
             wp.layoutTo(width, height)
             wp.draw(c)
-            if ((veil ushr 24) > 0) { paint.color = veil; c.drawPaint(paint) }
+            drawVeil(c, veil)
         }
     }
 
@@ -246,9 +240,7 @@ class BoardGlass : IXposedHookLoadPackage {
         back.layoutTo(root.width, root.height)
         back.veil = android.graphics.Color.argb((Looks.backdropDim(Surface.WIDGET_BOARD, st, night) * 255).toInt(), 0, 0, 0)
         back.solid = pageColour(host)
-        watch(root)
-        host.getLocationOnScreen(at)
-        lensAt[host] = (at[0].toLong() shl 32) or (at[1].toLong() and 0xffffffffL)
+        moves.recorded(host)
         val lens = lenses.getOrPut(d) { Looks.base(Surface.WIDGET_BOARD, host.context, night) }
         // The backdrop already carries the board's blur and dim: the lens adds no blur of its own.
         Looks.style(lens, Surface.WIDGET_BOARD, dp, radii[0], night = night, preBlurred = true, st = st)
@@ -287,7 +279,7 @@ class BoardGlass : IXposedHookLoadPackage {
     }
 
     private fun pageHidden(host: View): Boolean {
-        val night = (host.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val night = GlassSettings.isNight(host.context)
         return GlassSettings[Surface.WIDGET_BOARD, night].enabled
     }
 
@@ -307,25 +299,8 @@ class BoardGlass : IXposedHookLoadPackage {
         return if (win != null && (win.color ushr 24) >= 0xF0) win.color or 0xFF000000.toInt() else 0
     }
 
-    /** The board scrolls its cards without redrawing them: re-record a card's lens when it moved. */
-    private fun watch(root: View) {
-        if (watchedRoots.put(root, true) != null) return
-        root.viewTreeObserver.addOnPreDrawListener {
-            try {
-                for ((h, prev) in lensAt.entries.toList()) {
-                    if (!h.isAttachedToWindow || !h.isShown) continue
-                    h.getLocationOnScreen(at)
-                    val now = (at[0].toLong() shl 32) or (at[1].toLong() and 0xffffffffL)
-                    if (now != prev) h.invalidate()
-                }
-            } catch (_: Throwable) {}
-            true
-        }
-    }
 
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val BOARD = "com.zte.mifavor.miboard"
         private const val PAGE_VIEW = "CustomContent"
     }
 }

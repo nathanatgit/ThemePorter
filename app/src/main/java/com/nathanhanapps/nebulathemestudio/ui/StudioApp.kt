@@ -1,5 +1,10 @@
 package com.nathanhanapps.nebulathemestudio.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.drawBehind
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.nathanhanapps.nebulathemestudio.ui.liquid.LocalGlassBackdrop
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -100,8 +105,13 @@ fun StudioApp(glassViewModel: GlassViewModel, iconsViewModel: IconsViewModel) {
         iconsViewModel.onResume()
     }
 
+    val glassBackdrop = rememberLayerBackdrop()
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Box(Modifier.fillMaxSize()) {
+            // What the glass controls refract: the page background, as its own layer behind every page.
+            val surface = MaterialTheme.colorScheme.surface
+            Box(Modifier.fillMaxSize().layerBackdrop(glassBackdrop).drawBehind { drawRect(surface) })
+            CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
             AnimatedContent(
                 targetState = stack.last(),
                 transitionSpec = {
@@ -134,6 +144,7 @@ fun StudioApp(glassViewModel: GlassViewModel, iconsViewModel: IconsViewModel) {
                     )
                     is Page.Glass -> GlassStudioScreen(viewModel = glassViewModel, iconPreview = icons.preview, previewIcons = icons.styledIcons, onBack = ::back)
                 }
+            }
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
         }

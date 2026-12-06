@@ -64,7 +64,7 @@ Four user reports, all on the NX733J lock screen. Installed build: `assembleDebu
 
 ## Surfaces (`Surface.*`)
 
-The default scope in `app/src/main/resources/META-INF/xposed/scope.list` covers `com.zte.mifavor.launcher`, `com.android.systemui`, `com.zte.mfvkeyguard`, `com.zte.mifavor.miboard`, `com.android.settings` and `com.zte.zsound`.
+The default scope in `app/src/main/resources/META-INF/xposed/scope.list` covers `com.zte.mifavor.launcher`, `com.android.systemui`, `com.zte.mfvkeyguard`, `com.zte.mifavor.miboard`, `com.android.settings`, `com.zte.zsound` and the stock apps of `GlassSettings.SYSTEM_APPS` (`com.android.dialer`, `com.android.contacts`, `com.android.messaging`, `com.android.gallery3d`, `com.zte.mifavor.zsearch`, `zte.com.cn.filer`). Vector keeps the user's own scope: add missing apps from the System apps page ("Add to scope") or `adb shell su -c '/data/adb/lspd/cli scope add com.nathanhanapps.nebulathemestudio <pkg>/0'`.
 
 | Surface (`Surface.*`) | Host class | Hook | Default |
 | --- | --- | --- | --- |
@@ -80,7 +80,8 @@ The default scope in `app/src/main/resources/META-INF/xposed/scope.list` covers 
 | Lock shortcuts `LOCK_SHORTCUT` | `KeyguardAffordanceView` | `KeyguardGlass.kt` | on |
 | Lock cards & player `LOCK_CARD` | `NotificationBackgroundView` on the keyguard, `NotificationMediaPanel` | `SystemUiPanels.kt` (lens over the lock scene), `LockArrange.kt` (iOS deck, `DeckLock` pins) | on |
 | Notification cards `NOTIFICATION` | `NotificationBackgroundView` | `SystemUiPanels.kt` (lens over a live display capture while a panel is open; frosted skin as fallback / heads-up) | on |
-| Control centre `CONTROL_CENTER` | `QSTileView*`, `QSDetail`, shade media panel | `SystemUiPanels.kt` (same display-capture lens) | on |
+| Control centre `CONTROL_CENTER` | `QSTileView*`, `QSDetail`, shade media panel | `SystemUiPanels.kt` (same display-capture lens; detail menus under `qs_detail` keep Nubia's ink) | on |
+| System apps `SYSTEM_APPS` | MiFavor kit in the stock apps: `TabLayoutZTE` / bottom bars, `SearchViewZTE`, toolbar / floating / island buttons, dial keys (`one`..`pound`), call buttons, `PopupWindow`, `Dialog` | `AppGlass.kt` + `AppMirror.kt`: bars, fields and buttons are drawn by a `GlassMirror` in a `GlassLayer` above the content (refractive lens of the window, droplet, then the control; the original draws nothing). Never put a lens inside the content: lenses there reference each other's recordings and crash the render thread (libhwui stack overflow). Keys, call buttons, menus and dialogs: in-place frosted skin. `GlassMotion` press / enter / droplet | on |
 
 *Trace hooks (`LauncherTrace`, `KeyguardTrace`, `BoardTrace`) remain in `:xposed-hooks` source for manual debugging and are not listed in `NebulaModule.groups` for release.*
 
@@ -96,6 +97,7 @@ adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.POPUP        --es 
 adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.KEYGUARD     --es mode glass|stock
 adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.KEYGUARDTEXT --es mode glass|stock
 adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.CLOCKWIDGET  --es mode glass|stock
+adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.APPGLASS     --es mode glass|stock|dump   # dump: view tree with roles / mirrors (tag NebulaGlass, apptree)
 adb shell am broadcast -a com.nathanhanapps.nebulathemestudio.DUMP
 ```
 

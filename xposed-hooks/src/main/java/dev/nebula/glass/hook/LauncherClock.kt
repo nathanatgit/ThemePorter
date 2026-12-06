@@ -1,9 +1,8 @@
 package dev.nebula.glass.hook
 
-import android.content.BroadcastReceiver
+import dev.nebula.glass.hook.Host.LAUNCHER
+import dev.nebula.glass.hook.Host.TAG
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.util.Log
@@ -36,19 +35,15 @@ class LauncherClock : IXposedHookLoadPackage {
     private var enabled = true
     private val glass = GlassTextHost()
     private val checked = WeakHashMap<TextView, Boolean>()
-    /** Bound clocks → screen position their backdrop was recorded at; packed x shl 32 | y. */
-    private val live = WeakHashMap<TextView, Long>()
-    private val roots: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
-    private val loc = IntArray(2)
-    private val visible = Rect()
+    /** Bound clocks and where their glass was recorded; a page move re-records it. */
+    private val moves = MoveWatch("clock widget watch", active = { enabled }) { it.invalidate() }
     private var backdrop: WallpaperBackdrop? = null
-    private var switchRegistered = false
 
     override fun handleLoadPackage(app: XC_LoadPackage.LoadPackageParam) {
         if (app.packageName != LAUNCHER || app.processName != LAUNCHER) return
         HookSettings.load()
-        GlassSettings.addListener { for (t in live.keys.toList()) t.postInvalidate() }
-        dev.nebula.glass.LightSourceController.addRedraw { for (t in live.keys.toList()) t.invalidate() }
+        GlassSettings.addListener { for (t in moves.views) t.postInvalidate() }
+        dev.nebula.glass.LightSourceController.addRedraw { for (t in moves.views) t.invalidate() }
         try {
             XposedHelpers.findAndHookMethod(TextView::class.java, "onDraw", Canvas::class.java, object : XC_MethodHook() {
                 override fun beforeHookedMethod(p: MethodHookParam) {
@@ -58,14 +53,13 @@ class LauncherClock : IXposedHookLoadPackage {
                     try {
                         if (!isTarget(tv)) return
                         val canvas = p.args[0] as Canvas
-                        val nightMode = (tv.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+                        val nightMode = GlassSettings.isNight(tv.context)
                         // Neutral: the glass body starts from white, not Nubia's text colour (grey glass ringed by the
                         // white hairline read as stamped metal, 浮雕). When Nubia picks dark text (a light wallpaper),
                         // the digits are dark glass instead, as in dark mode (user preference).
                         val darkText = android.graphics.Color.luminance(tv.currentTextColor or 0xFF000000.toInt()) < 0.5f
                         if (glass.draw(tv, canvas, source(tv), style, neutral = true, night = nightMode || darkText)) p.result = null
-                        tv.getLocationOnScreen(loc)
-                        live[tv] = pack(loc)
+                        moves.recorded(tv)
                     } catch (t: Throwable) { Log.e(TAG, "clock widget", t) }
                 }
             })
@@ -89,10 +83,8 @@ class LauncherClock : IXposedHookLoadPackage {
         }
         checked[tv] = ok
         if (ok) {
-            live[tv] = Long.MIN_VALUE
             registerSwitch(tv.context.applicationContext)
             HookSettings.attach(tv.context)
-            watch(tv.rootView)
             Log.i(TAG, "clock widget text bound: #$id")
         }
         return ok
@@ -100,41 +92,19 @@ class LauncherClock : IXposedHookLoadPackage {
 
     private fun source(v: View): WallpaperBackdrop = backdrop ?: WallpaperBackdrop.shared(v.context).also { b ->
         backdrop = b
-        b.addListener { for (t in live.keys.toList()) t.postInvalidate() }
+        b.addListener { for (t in moves.views) t.postInvalidate() }
     }
 
-    /** Pages move by scroll or translation; re-record any visible clock whose screen position changed. */
-    private fun watch(root: View) {
-        if (!roots.add(root)) return
-        root.viewTreeObserver.addOnPreDrawListener {
-            if (enabled) try {
-                for ((t, at) in live) {
-                    if (!t.isAttachedToWindow || !t.getGlobalVisibleRect(visible)) continue
-                    t.getLocationOnScreen(loc)
-                    if (pack(loc) != at) t.invalidate()
-                }
-            } catch (t: Throwable) { Log.e(TAG, "clock widget watch", t) }
-            true
+
+    private fun registerSwitch(ctx: Context) {
+        registerModeSwitch(ctx, SWITCH) { i ->
+            enabled = i.glassMode() ?: return@registerModeSwitch
+            for (t in moves.views) t.postInvalidate()
+            Log.i(TAG, "clock widget mode=${if (enabled) "glass" else "stock"}")
         }
     }
 
-    private fun pack(l: IntArray) = (l[0].toLong() shl 32) or (l[1].toLong() and 0xffffffffL)
-
-    private fun registerSwitch(ctx: Context) {
-        if (switchRegistered) return
-        switchRegistered = true
-        ctx.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                enabled = when (i.getStringExtra("mode")) { "glass" -> true; "stock" -> false; else -> return }
-                for (t in live.keys.toList()) t.postInvalidate()
-                Log.i(TAG, "clock widget mode=${if (enabled) "glass" else "stock"}")
-            }
-        }, IntentFilter(SWITCH), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
-    }
-
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val LAUNCHER = "com.zte.mifavor.launcher"
         private val IDS = setOf("appwidget_text_time_mfvclr", "appwidget_text_day_week_mfvclr")
         const val SWITCH = "${GlassSettings.PKG}.CLOCKWIDGET"
     }

@@ -2,6 +2,8 @@
 
 package com.nathanhanapps.nebulathemestudio.ui
 
+import com.nathanhanapps.nebulathemestudio.ui.liquid.GlassSlider
+import com.nathanhanapps.nebulathemestudio.ui.liquid.GlassToggle
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,7 +34,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -254,21 +255,21 @@ private fun TintControls(
             Text(L("Background hue"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text("${hsv[0].roundToInt()}°", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Slider(value = hsv[0], valueRange = 0f..359f, onValueChange = { h ->
+        GlassSlider(value = hsv[0], range = 0f..359f, onValueChange = { h ->
             onHue(h)
         })
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(L("Background saturation"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text("${(hsv[1] * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Slider(value = hsv[1], valueRange = 0f..1f, onValueChange = { s ->
+        GlassSlider(value = hsv[1], range = 0f..1f, onValueChange = { s ->
             onSaturation(s)
         })
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(L("Tint intensity"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text("${style.tintIntensity}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Slider(value = style.tintIntensity.toFloat(), valueRange = 0f..100f, onValueChange = { onIntensity(it.roundToInt()) })
+        GlassSlider(value = style.tintIntensity.toFloat(), range = 0f..100f, onValueChange = { onIntensity(it.roundToInt()) })
         if (swatches.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 swatches.distinct().take(8).forEach { c ->
@@ -299,19 +300,19 @@ private fun GlyphControls(
                 Text(L("Hue and saturation for the glyph, separate from the background"),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            androidx.compose.material3.Switch(checked = !style.glyphFollows, onCheckedChange = onOwn)
+            GlassToggle(checked = !style.glyphFollows, onCheckedChange = onOwn)
         }
         if (!style.glyphFollows) {
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(L("Icon hue"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Text("${style.glyphHue.roundToInt()}°", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Slider(value = style.glyphHue, valueRange = 0f..359f, onValueChange = onHue)
+            GlassSlider(value = style.glyphHue, range = 0f..359f, onValueChange = onHue)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(L("Icon saturation"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Text("${(style.glyphSaturation * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Slider(value = style.glyphSaturation, valueRange = 0f..1f, onValueChange = onSaturation)
+            GlassSlider(value = style.glyphSaturation, range = 0f..1f, onValueChange = onSaturation)
         }
     }
 }
@@ -334,21 +335,21 @@ private fun GlyphOutlineControls(
         }
         Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(L("Follow glass look"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            androidx.compose.material3.Switch(checked = style.glyphOutlineFollows, onCheckedChange = onFollow)
+            GlassToggle(checked = style.glyphOutlineFollows, onCheckedChange = onFollow)
         }
         if (!style.glyphOutlineFollows) {
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(L("Outline strength"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Text("${style.glyphOutline}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Slider(value = style.glyphOutline.toFloat(), valueRange = 0f..dev.nebula.glass.GlobalStyle.MAX_OUTLINE.toFloat(),
+            GlassSlider(value = style.glyphOutline.toFloat(), range = 0f..dev.nebula.glass.GlobalStyle.MAX_OUTLINE.toFloat(),
                 onValueChange = { onStrength(it.roundToInt()) })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(L("Outline thickness"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Text(if (style.glyphOutlineWidth == 0) L("Off") else "%.1f dp".format(style.glyphOutlineWidth / 10f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Slider(value = style.glyphOutlineWidth.toFloat(),
-                valueRange = dev.nebula.glass.GlobalStyle.MIN_OUTLINE_WIDTH.toFloat()..dev.nebula.glass.GlobalStyle.MAX_OUTLINE_WIDTH.toFloat(),
+            GlassSlider(value = style.glyphOutlineWidth.toFloat(),
+                range = dev.nebula.glass.GlobalStyle.MIN_OUTLINE_WIDTH.toFloat()..dev.nebula.glass.GlobalStyle.MAX_OUTLINE_WIDTH.toFloat(),
                 onValueChange = { onWidth(it.roundToInt()) })
         }
     }
@@ -371,9 +372,9 @@ private fun ShapeControls(shape: IconShape, onShape: (IconShape) -> Unit) {
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Slider(
+        GlassSlider(
             value = pos.toFloat(),
-            valueRange = 0f..(IconShape.MAX_CORNER + 1).toFloat(),
+            range = 0f..(IconShape.MAX_CORNER + 1).toFloat(),
             onValueChange = { v ->
                 val p = v.roundToInt()
                 onShape(shape.copy(corner = if (p <= 0) IconShape.ORIGINAL else p - 1))
@@ -390,7 +391,7 @@ private fun ShapeControls(shape: IconShape, onShape: (IconShape) -> Unit) {
                 Text(L("Curvature eases in like iOS icons instead of a plain circular arc."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            androidx.compose.material3.Switch(
+            GlassToggle(
                 checked = shape.smooth,
                 enabled = shape.corner != IconShape.ORIGINAL,
                 onCheckedChange = { onShape(shape.copy(smooth = it)) },
@@ -401,9 +402,9 @@ private fun ShapeControls(shape: IconShape, onShape: (IconShape) -> Unit) {
             Text(L("Size"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text("${shape.scale}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Slider(
+        GlassSlider(
             value = shape.scale.toFloat(),
-            valueRange = IconShape.MIN_SCALE.toFloat()..IconShape.MAX_SCALE.toFloat(),
+            range = IconShape.MIN_SCALE.toFloat()..IconShape.MAX_SCALE.toFloat(),
             onValueChange = { onShape(shape.copy(scale = it.roundToInt())) },
         )
     }

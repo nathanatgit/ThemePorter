@@ -1,5 +1,6 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.TAG
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
@@ -8,13 +9,13 @@ import android.graphics.RectF
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.IconComposer
 import dev.nebula.glass.IconRender
 import dev.nebula.glass.IconStyle
-import java.util.concurrent.Executors
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -26,7 +27,7 @@ import kotlin.math.roundToInt
  * settings app through [GlassSettings.LAYOUT_AUTHORITY] (`/iconset/<id>/...`).
  */
 internal class IconRestyler(private val ctx: Context, private val onReady: () -> Unit) {
-    private val exec = Executors.newSingleThreadExecutor { r -> Thread(r, "NebulaIcons").apply { priority = Thread.MIN_PRIORITY + 1 } }
+    private val exec = dev.nebula.glass.Workers.serial("NebulaIcons", Thread.MIN_PRIORITY + 1)
     private val main = Handler(Looper.getMainLooper())
 
     /** Analysed icons, keyed by app + where the pixels came from. About 0.4 MB each: one home page and the dock. */
@@ -44,7 +45,8 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
     fun frameOf(original: Bitmap): RectF? = frames[original]
 
     /** Last bitmap shown per icon, drawn while its replacement renders so editing never flashes the stock icon. */
-    private val latest = HashMap<String, Bitmap>()
+    /** Bounded: keys carry the launcher bitmap's identity, and the launcher makes new ones over its lifetime. */
+    private val latest = LruCache<String, Bitmap>(LATEST_MAX)
 
     /**
      * The newest finished render per app and look. A view that gets a fresh launcher bitmap for the same app (the
@@ -62,10 +64,14 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
     /** The bitmap to draw for [cn] instead of [original], or null to draw the original (now or for the time being). */
     fun styled(cn: ComponentName, original: Bitmap, style: IconStyle, night: Boolean): Bitmap? {
         if (!style.isActive) return null
-        val icon = "${cn.flattenToShortString()}|${System.identityHashCode(original)}"
-        val key = "$icon|${style.renderKey(night)}|${haloKey(style, night)}"
+        // Called for every icon on every frame: the key parts are cached, not rebuilt per draw.
+        val styleKey = styleKey(style, night)
+        val app = cn.flattenToShortString()
+        val icon = iconKeys[original]?.takeIf { it.startsWith(app) && it.length > app.length && it[app.length] == '|' }
+            ?: "$app|${System.identityHashCode(original)}".also { iconKeys[original] = it }
+        val key = "$icon|$styleKey"
         rendered.get(key)?.let { return if (it === UNCHANGED) null else it }
-        val appKey = "${cn.flattenToShortString()}|${style.renderKey(night)}|${haloKey(style, night)}"
+        val appKey = "$app|$styleKey"
         if (pending.add(key)) {
             val render = style.render(night)
             val gen = generation
@@ -78,12 +84,29 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
                     pending.remove(key)
                     if (stale) return@post
                     rendered.put(key, out ?: UNCHANGED)
-                    if (out != null) { latest[icon] = out; byApp.put(appKey, out) } else latest.remove(icon)
+                    if (out != null) { latest.put(icon, out); byApp.put(appKey, out) } else latest.remove(icon)
                     postRedraw()
                 }
             }
         }
-        return latest[icon] ?: byApp.get(appKey)
+        return latest.get(icon) ?: byApp.get(appKey)
+    }
+
+    /** Launcher bitmap → "app|identity", reused while the bitmap lives. */
+    private val iconKeys = java.util.WeakHashMap<Bitmap, String>()
+    private var keyStyle: IconStyle? = null
+    private var keyNight = false
+    private var keyConfig: Any? = null
+    private var keyCached = ""
+
+    /** "renderKey|haloKey" for [style], recomputed only when the style, the mode or the settings change. */
+    private fun styleKey(style: IconStyle, night: Boolean): String {
+        val config = GlassSettings.config
+        if (style !== keyStyle || night != keyNight || config !== keyConfig) {
+            keyCached = "${style.renderKey(night)}|${haloKey(style, night)}"
+            keyStyle = style; keyNight = night; keyConfig = config
+        }
+        return keyCached
     }
 
     private fun haloKey(style: IconStyle, night: Boolean): String {
@@ -131,7 +154,7 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
         rendered.evictAll()
         byApp.evictAll()
         pending.clear()
-        if (!styleActive) latest.clear()
+        if (!styleActive) latest.evictAll()
     }
 
     private fun compute(cn: ComponentName, original: Bitmap, style: IconStyle, render: IconRender): Bitmap? {
@@ -202,10 +225,6 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
         } catch (t: Throwable) { Log.w(TAG, "icondump", t) }
     }
 
-    private fun sysProp(k: String): String? = try {
-        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, k) as? String
-    } catch (_: Throwable) { null }
-
     /** Votes for where the icon sits in the launcher's bitmaps, per bitmap width, bucketed to [BOX_BUCKET] px. */
     private val boxVotes = HashMap<String, Int>()
 
@@ -251,16 +270,27 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
 
     private fun sourceIndex(id: String, version: Long): SourceIndex? {
         index?.let { if (it.id == id && it.version == version) return it }
+        // A set named in the settings but gone from disk: ask the provider again only after a while, and log once
+        // (each icon asked again, with a stack trace each, flooded the log and cost a provider round trip per icon).
+        val missingKey = "$id@$version"
+        if (missingKey == missing && SystemClock.uptimeMillis() - missingAt < MISSING_RETRY_MS) return null
         val json = try {
             ctx.contentResolver.openInputStream(uri(id, INDEX))?.use { it.readBytes().toString(Charsets.UTF_8) }
         } catch (t: Throwable) {
-            Log.w(TAG, "icon set $id unavailable", t); null
+            if (missingKey != missing) Log.w(TAG, "icon set $id unavailable: ${t.message}")
+            missing = missingKey
+            missingAt = SystemClock.uptimeMillis()
+            null
         } ?: return null
+        missing = null
         return SourceIndex.parse(id, version, json).also {
             index = it
             Log.i(TAG, "icon set $id loaded: ${it.size} icons")
         }
     }
+
+    @Volatile private var missing: String? = null
+    @Volatile private var missingAt = 0L
 
     private fun read(id: String, name: String): Bitmap? = try {
         ctx.contentResolver.openInputStream(uri(id, name))?.use { BitmapFactory.decodeStream(it) }
@@ -313,7 +343,10 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
+        /** Icons on every home page, the dock and open folders, with room to spare. */
+        private const val LATEST_MAX = 200
+        /** How long a missing icon set is taken as missing before the provider is asked again. */
+        private const val MISSING_RETRY_MS = 30_000L
         const val INDEX = "index.json"
         private const val BOX_BUCKET = 2f
         private const val MIN_VOTES = 3

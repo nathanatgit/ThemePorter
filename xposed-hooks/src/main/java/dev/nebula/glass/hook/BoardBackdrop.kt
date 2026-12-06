@@ -1,5 +1,7 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.LAUNCHER
+import dev.nebula.glass.hook.Host.TAG
 import android.util.Log
 import android.view.SurfaceControl
 import android.view.View
@@ -91,8 +93,7 @@ class BoardBackdrop : IXposedHookLoadPackage {
         val sc = baseSurface()?.takeIf { it.isValid } ?: return
         val ctx = workspace?.get()?.context
         val st = GlassSettings[Surface.WIDGET_BOARD, ctx]
-        val night = ctx != null && (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val night = ctx != null && GlassSettings.isNight(ctx)
         val a = if (st.enabled) Looks.backdropDim(Surface.WIDGET_BOARD, st, night) * progress else 0f
         val t = SurfaceControl.Transaction()
         try {
@@ -101,7 +102,5 @@ class BoardBackdrop : IXposedHookLoadPackage {
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val LAUNCHER = "com.zte.mifavor.launcher"
     }
 }

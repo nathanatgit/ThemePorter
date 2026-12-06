@@ -1,5 +1,7 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.SYSTEMUI
+import dev.nebula.glass.hook.Host.TAG
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -330,8 +332,6 @@ internal class LockLongPress(private val root: ViewGroup) {
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val SYSTEMUI = "com.android.systemui"
         const val NUBIA = 0
         const val CARD_W_DP = 264
         const val ROW_DP = 54

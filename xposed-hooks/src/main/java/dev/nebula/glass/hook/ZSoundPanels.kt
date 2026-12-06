@@ -1,13 +1,12 @@
 package dev.nebula.glass.hook
 
-import android.content.res.Configuration
+import dev.nebula.glass.hook.Host.TAG
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
-import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import dev.nebula.glass.hook.xp.IXposedHookLoadPackage
@@ -36,8 +35,6 @@ class ZSoundPanels : IXposedHookLoadPackage {
     private val rect = RectF()
     private val radii4 = FloatArray(4)
     private var back: CardBackdrop? = null
-    private var reduced = false
-    private var reducedAt = 0L
 
     override fun handleLoadPackage(app: XC_LoadPackage.LoadPackageParam) {
         if (app.packageName != PKG) return
@@ -60,7 +57,7 @@ class ZSoundPanels : IXposedHookLoadPackage {
                 override fun beforeHookedMethod(p: MethodHookParam) {
                     try {
                         val v = p.thisObject as View
-                        if (!reducedTransparency(v) && VolumeBars.draw(v, p.args[0] as Canvas)) p.result = null
+                        if (!GlassAccessibility.reducedTransparency(v.context) && VolumeBars.draw(v, p.args[0] as Canvas)) p.result = null
                     } catch (t: Throwable) { Log.e(TAG, "zsound bar", t) }
                 }
             })
@@ -73,9 +70,9 @@ class ZSoundPanels : IXposedHookLoadPackage {
         val host = d.callback as? View ?: return false
         HookSettings.attach(host.context)
         hosts[host] = true
-        val night = (host.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val night = GlassSettings.isNight(host.context)
         val st = GlassSettings[Surface.VOLUME, night]
-        if (!st.enabled || reducedTransparency(host)) return false
+        if (!st.enabled || GlassAccessibility.reducedTransparency(host.context)) return false
         val rows = XposedHelpers.getObjectField(d, "rowsRect") as? RectF
         if (rows != null && !rows.isEmpty) rect.set(rows) else rect.set(d.bounds)
         if (rect.isEmpty) return false
@@ -115,19 +112,13 @@ class ZSoundPanels : IXposedHookLoadPackage {
         return lens.draw(c, host, b, rect)
     }
 
-    private fun reducedTransparency(v: View): Boolean {
-        val now = SystemClock.uptimeMillis()
-        if (now - reducedAt > 5000) { reducedAt = now; reduced = GlassAccessibility.prefersReducedTransparency(v.context) }
-        return reduced
-    }
-
     /**
      * What the card's lens samples: Nubia's blurred crop placed where the card is on screen, the rest of the display
      * in the crop's average colour (refraction near the rim samples just outside the card), then the volume veil.
      * Not attached; drawn into the lens.
      */
     @android.annotation.SuppressLint("ViewConstructor")
-    private class CardBackdrop(ctx: android.content.Context) : View(ctx) {
+    private class CardBackdrop(ctx: android.content.Context) : dev.nebula.glass.OffscreenView(ctx) {
         val src = Rect()
         val dst = RectF()
         var veil = 0
@@ -140,15 +131,10 @@ class ZSoundPanels : IXposedHookLoadPackage {
             if (b === bitmap) return
             bitmap = b
             average = try {
-                val one = Bitmap.createScaledBitmap(b.copy(Bitmap.Config.ARGB_8888, false) ?: b, 1, 1, true)
-                one.getPixel(0, 0) or 0xFF000000.toInt()
+                val sw = if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) ?: b else b
+                val one = Bitmap.createScaledBitmap(sw, 1, 1, true)
+                (one.getPixel(0, 0) or 0xFF000000.toInt()).also { one.recycle(); if (sw !== b) sw.recycle() }
             } catch (_: Throwable) { 0xFF808080.toInt() }
-        }
-
-        fun layoutTo(w: Int, h: Int) {
-            if (w == width && h == height) return
-            measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-            layout(0, 0, w, h)
         }
 
         override fun onDraw(c: Canvas) {
@@ -156,12 +142,11 @@ class ZSoundPanels : IXposedHookLoadPackage {
             fill.color = average
             c.drawPaint(fill)
             if (!b.isRecycled) c.drawBitmap(b, src, dst, paint)
-            if ((veil ushr 24) > 0) { fill.color = veil; c.drawPaint(fill) }
+            drawVeil(c, veil)
         }
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
         private const val PKG = "com.zte.zsound"
         /** Card fill when there is no blurred crop to refract. */
         private const val FALLBACK_DAY = 0xD9F4F4F6.toInt()
