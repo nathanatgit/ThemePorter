@@ -87,6 +87,9 @@ dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     // Offline QR encoder for the Support (WeChat Pay) code in About.
     implementation("com.google.zxing:core:3.5.3")
+    // Liquid Glass backdrop effects for the app's own controls (Kyant0/AndroidLiquidGlass, Apache-2.0); UI only.
+    implementation("io.github.kyant0:backdrop:2.0.0")
+    implementation("io.github.kyant0:shapes:1.2.1")
 
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.activity:activity-compose:1.10.1")

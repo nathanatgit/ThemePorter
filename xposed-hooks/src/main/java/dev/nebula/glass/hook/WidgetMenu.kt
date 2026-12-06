@@ -1,5 +1,6 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.TAG
 import dev.nebula.glass.hook.xp.XposedHelpers
 import android.app.AlertDialog
 import android.appwidget.AppWidgetHostView
@@ -30,7 +31,6 @@ import android.widget.TextView
 import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.WidgetTweak
 import dev.nebula.glass.ui.L
-import java.util.concurrent.Executors
 
 /**
  * "Widget settings" in a home widget's long-press menu, and its dialog: title (Nubia's / shown / hidden,
@@ -42,9 +42,7 @@ import java.util.concurrent.Executors
  * Nubia's own "移除" row (`system_shortcuts_container` > `system_shortcut` > `bubble_text`).
  */
 object WidgetMenu {
-    private const val TAG = "NebulaGlass"
     const val ROW = "nebula.widgetSettings"
-    private val io = Executors.newSingleThreadExecutor()
 
     fun extend(popup: ViewGroup) {
         val widgets = LauncherWidgets.instance ?: return
@@ -361,7 +359,7 @@ object WidgetMenu {
     private fun save(ctx: Context) {
         val values = Bundle().apply { putString(WidgetTweak.KEY, WidgetTweak.mapToJson(GlassSettings.config.widgets).toString()) }
         val resolver = ctx.applicationContext.contentResolver
-        io.execute {
+        dev.nebula.glass.Workers.io.execute {
             try {
                 resolver.call(Uri.parse("content://${GlassSettings.LAYOUT_AUTHORITY}"), WidgetTweak.CALL_SAVE, null, values)
             } catch (t: Throwable) { Log.e(TAG, "saving widget settings", t) }

@@ -1,6 +1,8 @@
 package dev.nebula.glass.hook
 
-import android.content.res.Configuration
+import dev.nebula.glass.hook.Host.LAUNCHER
+import dev.nebula.glass.hook.Host.SYSTEMUI
+import dev.nebula.glass.hook.Host.TAG
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
@@ -20,6 +22,7 @@ import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.GlassSkin
 import dev.nebula.glass.GlassStyle
 import dev.nebula.glass.LensGlass
+import dev.nebula.glass.OffscreenView
 import dev.nebula.glass.Looks
 import dev.nebula.glass.Surface
 import dev.nebula.glass.WallpaperBackdrop
@@ -63,8 +66,6 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private var clipTopField: Field? = null
     private var clipBottomField: Field? = null
     private var settingsAttached = false
-    private var reducedAt = 0L
-    private var reduced = false
 
     override fun handleLoadPackage(app: XC_LoadPackage.LoadPackageParam) {
         if (app.packageName != SYSTEMUI || app.processName != SYSTEMUI) return
@@ -116,6 +117,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
                     try {
                         val iv = p.thisObject as android.widget.ImageView
                         if (!(isPanelIcon(iv) || isStatusIcon(iv) || isPanelButton(iv) || isVolumeGlyph(iv)) || !glassPanel(iv)) return
+                        if (inTileDetail(iv)) return
                         val paint = iconInk(iv) ?: return
                         val c = p.args[0] as Canvas
                         p.setObjectExtra("layer", c.saveLayer(0f, 0f, iv.width.toFloat(), iv.height.toFloat(), paint))
@@ -133,11 +135,12 @@ class SystemUiPanels : IXposedHookLoadPackage {
                     try {
                         val tv = p.thisObject as android.widget.TextView
                         if (!(inControlCenter(tv) || inCCHeader(tv) || inShade(tv) || inVolume(tv)) || !glassPanel(tv)) return
+                        if (inTileDetail(tv)) return
                         val cur = XposedHelpers.getIntField(tv, "mCurTextColor")
                         if (Color.alpha(cur) == 0) return
                         // Light or dark, whichever contrasts with what is behind; before the first capture, the
                         // old rule (white in light mode, Nubia's own in dark mode).
-                        val want = lightInk(tv) ?: if (night(tv)) return else true
+                        val want = lightInk(tv) ?: if (isNight(tv)) return else true
                         val isLight = Color.luminance(cur or 0xFF000000.toInt()) > 0.4f
                         if (want == isLight) return
                         p.setObjectExtra("textColor", cur)
@@ -224,7 +227,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         val gauss = XposedHelpers.findClassIfExists("com.zte.utils.GaussBlur", cl) ?: return
         fun glassOn(row: Any?, s: Surface): Boolean {
             val v = row as? View ?: return false
-            return GlassSettings[cardSurface(s, v), night(v)].enabled && !reducedTransparency(v)
+            return GlassSettings[cardSurface(s, v), isNight(v)].enabled && !GlassAccessibility.reducedTransparency(v.context)
         }
         try {
             XposedBridge.hookAllMethods(gauss, "blurRowNormal", object : XC_MethodHook() {
@@ -236,7 +239,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
                 override fun beforeHookedMethod(p: MethodHookParam) {
                     try {
                         val v = p.args.getOrNull(0) as? View ?: return
-                        if (GlassSettings[Surface.LOCK_CARD, night(v)].enabled && !reducedTransparency(v)) p.result = null
+                        if (GlassSettings[Surface.LOCK_CARD, isNight(v)].enabled && !GlassAccessibility.reducedTransparency(v.context)) p.result = null
                     } catch (_: Throwable) {}
                 }
             })
@@ -259,8 +262,8 @@ class SystemUiPanels : IXposedHookLoadPackage {
                     if (p.args[0] == null) return
                     try {
                         val v = p.thisObject as View
-                        val st = GlassSettings[cardSurface(Surface.NOTIFICATION, v), night(v)]
-                        if (st.enabled && !reducedTransparency(v)) p.args[0] = null
+                        val st = GlassSettings[cardSurface(Surface.NOTIFICATION, v), isNight(v)]
+                        if (st.enabled && !GlassAccessibility.reducedTransparency(v.context)) p.args[0] = null
                     } catch (t: Throwable) { Log.e(TAG, "group header", t) }
                 }
             })
@@ -270,8 +273,8 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun drawNotificationBackground(v: View, c: Canvas, f: NotifFields): Boolean {
         if (!PANEL_SKIN_DRAW) return false
         val surface = cardSurface(Surface.NOTIFICATION, v)
-        val st = withCardCorner(GlassSettings[surface, night(v)], surface)
-        if (!st.enabled || reducedTransparency(v)) { dropBlur(v); matchRowShadow(v, false); return false }
+        val st = withCardCorner(GlassSettings[surface, isNight(v)], surface)
+        if (!st.enabled || GlassAccessibility.reducedTransparency(v.context)) { dropBlur(v); matchRowShadow(v, false); return false }
         // Translucent glass shows the row's drop shadow through it as a dark band along the lower edge and corners,
         // whatever the corner (the outline never matches the glass exactly: clipping, lock-card lens, overrides).
         matchRowShadow(v, true)
@@ -385,7 +388,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
                             val st = GlassSettings[surface]
                             val radius = p.args[1] as Int
                             val argb = p.args[2] as Int
-                            openRadius[surface] = radius
+                            if (openRadius.put(surface, radius) != radius) panelMotionAt = SystemClock.uptimeMillis()
                             val key = surface.key
                             if (blurSeen.add(key)) Log.i(TAG, "panel blur ${surface.key} radius=$radius argb=#${Integer.toHexString(argb)}")
                             val t = p.thisObject as android.view.SurfaceControl.Transaction
@@ -486,9 +489,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun drawMediaPanel(v: View, c: Canvas): Boolean {
         mediaViews[v] = true
         val surf = cardSurface(Surface.NOTIFICATION, v)
-        val st = withCardCorner(GlassSettings[surf, night(v)], surf)
+        val st = withCardCorner(GlassSettings[surf, isNight(v)], surf)
         val container = v.parent as? View ?: return false
-        if (!st.enabled || reducedTransparency(v)) {
+        if (!st.enabled || GlassAccessibility.reducedTransparency(v.context)) {
             dropBlur(v)
             stockOutlines.remove(container)?.let { (provider, clip) ->
                 container.outlineProvider = provider; container.clipToOutline = clip
@@ -576,8 +579,8 @@ class SystemUiPanels : IXposedHookLoadPackage {
         if (!PANEL_SKIN_DRAW) return false
         val host = t.host.get() ?: return false
         val surface = cardSurface(t.surface, host)
-        val st = GlassSettings[surface, night(host)]
-        if (!st.enabled || reducedTransparency(host)) { dropBlur(host); return false }
+        val st = GlassSettings[surface, isNight(host)]
+        if (!st.enabled || GlassAccessibility.reducedTransparency(host.context)) { dropBlur(host); return false }
         val color = colorOf(d, host)
         val dp = host.resources.displayMetrics.density
         rect.set(d.bounds)
@@ -614,7 +617,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
      *  - an app, as a heads-up (undimmed): a dark body, white text.
      */
     private fun drawGlass(host: View, c: Canvas, r: RectF, radii: FloatArray, surface: Surface, st: GlassStyle, active: Int?, dp: Float, withBlur: Boolean = true) {
-        val night = night(host)
+        val night = isNight(host)
         val body = when {
             surface == Surface.LOCK_CARD -> Looks.lockCardBody(st, night)
             // A heads-up over an app: frosted glass in the tone of Nubia's own text, as on the lock screen.
@@ -665,15 +668,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
      * dim, the backdrop dock, folders and widgets use. Not attached; drawn into each card's lens.
      */
     @android.annotation.SuppressLint("ViewConstructor")
-    private class PanelBackdrop(ctx: android.content.Context) : View(ctx) {
+    private class PanelBackdrop(ctx: android.content.Context) : OffscreenView(ctx) {
         var veil = 0
         private val paint = android.graphics.Paint()
-
-        fun layoutTo(w: Int, h: Int) {
-            if (w == width && h == height) return
-            measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-            layout(0, 0, w, h)
-        }
 
         var capture: android.graphics.Bitmap? = null
         var blur: PanelBlur? = null
@@ -690,7 +687,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
                 wp.layoutTo(width, height)
                 wp.draw(c)
             }
-            if ((veil ushr 24) > 0) { paint.color = veil; c.drawPaint(paint) }
+            drawVeil(c, veil)
         }
     }
 
@@ -785,7 +782,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
                 if (assistFaces.isEmpty() || assistFaces[p.thisObject] != true) return
                 try {
                     val host = assistHost?.get() ?: return
-                    if (GlassSettings[Surface.VOLUME, night(host)].enabled && !reducedTransparency(host)) {
+                    if (GlassSettings[Surface.VOLUME, isNight(host)].enabled && !GlassAccessibility.reducedTransparency(host.context)) {
                         p.result = null
                         if (!faceSkipLogged) { faceSkipLogged = true; Log.i(TAG, "volume music face skipped: ${p.thisObject.javaClass.name}") }
                     }
@@ -833,9 +830,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun drawAssist(d: Drawable, c: Canvas): Boolean {
         val host = assistHost?.get() ?: return false
         if (host.background !== d) return false
-        val night = night(host)
+        val night = isNight(host)
         val st = GlassSettings[Surface.VOLUME, night]
-        if (!st.enabled || reducedTransparency(host)) return false
+        if (!st.enabled || GlassAccessibility.reducedTransparency(host.context)) return false
         val dp = host.resources.displayMetrics.density
         val face = assistFace?.get()?.takeIf { it.width > 0 && it.isAttachedToWindow }
         val r: Float
@@ -884,7 +881,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
     }
 
     private fun drawVolumeBar(v: View, c: Canvas): Boolean {
-        if (!inVolume(v) || reducedTransparency(v)) return false
+        if (!inVolume(v) || GlassAccessibility.reducedTransparency(v.context)) return false
         return VolumeBars.draw(v, c)
     }
 
@@ -944,9 +941,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun drawVolume(d: Drawable, c: Canvas): Boolean {
         val host = volumeHost?.get() ?: return false
         if (host.background !== d) return false
-        val night = night(host)
+        val night = isNight(host)
         val st = GlassSettings[Surface.VOLUME, night]
-        if (!st.enabled || reducedTransparency(host)) return false
+        if (!st.enabled || GlassAccessibility.reducedTransparency(host.context)) return false
         val dp = host.resources.displayMetrics.density
         val rad = (XposedHelpers.callMethod(d, "getRad") as Number).toFloat()
         val radExpanded = (XposedHelpers.callMethod(d, "getRadExpaned") as Number).toFloat()
@@ -1013,12 +1010,15 @@ class SystemUiPanels : IXposedHookLoadPackage {
     @Volatile private var panelCapture: android.graphics.Bitmap? = null
     @Volatile private var captureGen = 0
     private var captureFailed = false
-    private val captureExec = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "NebulaCapture") }
+    /** Last time a panel window's blur moved (opening, closing, a drag): capture at full rate around it. */
+    @Volatile private var panelMotionAt = 0L
+    private val captureExec = dev.nebula.glass.Workers.serial("NebulaCapture")
 
     /**
      * While a panel is open, keep capturing the display without the panel windows (SystemUI may, it takes the
      * screenshots), so the cards refract the live app or home screen behind them, the way the lock cards refract the
-     * lock screen. One capture at a time, off the main thread, aiming at [CAPTURE_INTERVAL_MS] (60 Hz): the next one
+     * lock screen. One capture at a time, off the main thread, aiming at [CAPTURE_INTERVAL_MS] (60 Hz) while a panel
+     * moves and [CAPTURE_IDLE_INTERVAL_MS] while it is still: the next one
      * starts only after the last was delivered, so a slow frame lowers the rate instead of queueing work. Each capture
      * is quarter size and blurred once on the CPU, so no card runs a GPU blur.
      */
@@ -1061,7 +1061,10 @@ class SystemUiPanels : IXposedHookLoadPackage {
                     volumeHost?.get()?.invalidate()
                     assistHost?.get()?.invalidate()
                 }
-                val wait = (CAPTURE_INTERVAL_MS - (SystemClock.uptimeMillis() - started)).coerceAtLeast(0L)
+                // Still panel: what is behind it rarely changes (the user cannot touch it), so a few captures a
+                // second keep video or animations behind in step at a fraction of the cost.
+                val interval = if (started - panelMotionAt < CAPTURE_MOTION_HOLD_MS) CAPTURE_INTERVAL_MS else CAPTURE_IDLE_INTERVAL_MS
+                val wait = (interval - (SystemClock.uptimeMillis() - started)).coerceAtLeast(0L)
                 main.postDelayed({ captureLoop(gen) }, wait)
             }
         }
@@ -1194,7 +1197,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         val changed = m.differs(backLuma)
         backLuma = m
         if (!changed) return
-        for (root in panelRoots.keys.toList()) if (root.isAttachedToWindow && root.isShown) redrawContent(root)
+        for (root in panelRoots.keys.toList()) if (root.isAttachedToWindow && root.isShown) redrawContent(root, progress = true)
     }
 
     /** Where a card or tile's glass is (host-local rect), its glass body, and whether it is an on-state tile. */
@@ -1220,7 +1223,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
      * mode; on-state tiles keep theirs). Before the first capture: white in light mode, as before.
      */
     private fun iconInk(v: View): android.graphics.Paint? {
-        val night = night(v)
+        val night = isNight(v)
         // The volume flyout's own glyphs are white in both modes.
         if (inVolume(v)) return if (lightInk(v) ?: true) null else darkInk
         val want = lightInk(v) ?: if (night) return null else true
@@ -1254,7 +1257,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         v.getLocationOnScreen(inkAt)
         val area = glassAreaAt(inkAt[0] + v.width / 2f, inkAt[1] + v.height / 2f)
         if (area?.active == true) return null
-        val night = night(v)
+        val night = isNight(v)
         val volume = area?.surface == Surface.VOLUME || (area == null && inVolume(v))
         // Off the glass in dark mode (tile labels, headers): Nubia's dark panel window adds its own wash, which the
         // estimate below does not model, so a light home screen behind turned the labels dark on a dark panel
@@ -1309,7 +1312,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         // From the window root: a card's glass host can be its background view, beside its text rather than above it.
         val roots = glassAreas.entries.filter { it.value.surface == s && it.key.isAttachedToWindow }.map { it.key.rootView }.toSet()
         if (roots.isEmpty()) return
-        main.post { try { for (h in roots) redrawContent(h) } catch (t: Throwable) { Log.e(TAG, "ink redraw", t) } }
+        main.post { try { for (h in roots) redrawContent(h, progress = true) } catch (t: Throwable) { Log.e(TAG, "ink redraw", t) } }
     }
 
     /** The ink last chosen for each panel's cards / tiles (hysteresis is per panel, not per view). */
@@ -1391,7 +1394,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         host.getLocationOnScreen(hostAt)
         panelLensAt[host] = (hostAt[0].toLong() shl 32) or (hostAt[1].toLong() and 0xffffffffL)
 
-        val night = night(host)
+        val night = isNight(host)
         val lens = panelLenses.getOrPut(host) { Looks.base(surface, host.context, night) }
         // The backdrop already carries the window's blur and scrim: the lens adds no blur of its own.
         Looks.style(lens, surface, dp, radii[0], night = night, preBlurred = true, st = st)
@@ -1407,7 +1410,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun topIsLauncher(ctx: android.content.Context): Boolean = try {
         @Suppress("DEPRECATION")
         val top = ctx.getSystemService(android.app.ActivityManager::class.java)?.getRunningTasks(1)?.firstOrNull()?.topActivity
-        top?.packageName == LAUNCHER_PKG
+        top?.packageName == LAUNCHER
     } catch (t: Throwable) {
         Log.w(TAG, "top task", t); false
     }
@@ -1437,18 +1440,12 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private var lockCardBackdrop: LockSceneBackdrop? = null
 
     @android.annotation.SuppressLint("ViewConstructor")
-    private inner class LockSceneBackdrop(ctx: android.content.Context) : View(ctx) {
+    private inner class LockSceneBackdrop(ctx: android.content.Context) : OffscreenView(ctx) {
         var shadeRoot: android.view.ViewGroup? = null
         var cardRow: View? = null
         val wantScreen = RectF()
         private val loc = IntArray(2)
         private val veil = android.graphics.Paint()
-
-        fun layoutTo(w: Int, h: Int) {
-            if (w == width && h == height) return
-            measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-            layout(0, 0, w, h)
-        }
 
         private fun overlaps(v: View): Boolean {
             if (!v.isShown || v.alpha <= 0.02f || v.width <= 0 || v.height <= 0) return false
@@ -1553,7 +1550,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         host.getLocationOnScreen(hostAt)
         lockCardAt[host] = (hostAt[0].toLong() shl 32) or (hostAt[1].toLong() and 0xffffffffL)
 
-        val lens = lockCardLenses.getOrPut(host) { Looks.base(Surface.LOCK_CARD, host.context, night(host)) }
+        val lens = lockCardLenses.getOrPut(host) { Looks.base(Surface.LOCK_CARD, host.context, isNight(host)) }
         if (!wp.isLive && wp.bitmap != null && lens.isAvailable) {
             dropBlur(host)
             val back = lockCardBackdrop ?: LockSceneBackdrop(host.context.applicationContext).also {
@@ -1579,7 +1576,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
             lockCardRadii4[2] = if (cutBelow) 0f else radii[4]
             lockCardRadii4[3] = if (cutBelow) 0f else radii[6]
 
-            Looks.style(lens, Surface.LOCK_CARD, dp, radii[0], night = night(host), st = st)
+            Looks.style(lens, Surface.LOCK_CARD, dp, radii[0], night = isNight(host), st = st)
             lens.glassTint = body
             lens.frostCoat = !st.tinted
             lens.cornerRadii4 = lockCardRadii4
@@ -1806,7 +1803,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         if (windowsOpen[name] == open) return
         windowsOpen[name] = open
         // What is behind the panel is checked again the next time it opens, and captured for the cards' lens.
-        if (open) { homeBehind.remove(name); captureBehindPanels() }
+        if (open) { homeBehind.remove(name); panelMotionAt = SystemClock.uptimeMillis(); captureBehindPanels() }
         else if (windowsOpen.values.none { it }) main.post { if (windowsOpen.values.none { it }) panelCapture = null }
         // A card's material depends on whether the shade is dimmed behind it.
         if (name == SHADE_WINDOW) main.post { redrawPanels() }
@@ -1854,7 +1851,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
     /** After a settings change: cards and tiles, plus the text and icons whose colour follows the on/off. */
     private fun redrawPanels() {
         redrawCards()
-        for (root in hostsByDrawable.map { it.rootView }.toSet()) redrawContent(root)
+        for (root in hostsByDrawable.map { it.rootView }.toSet()) redrawContent(root, progress = true)
     }
 
     /** A region's strength: its view's fade, while its window is open or is showing the lock screen. */
@@ -1976,7 +1973,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
     /** White on the shade's glass, and on the lock screen's only in dark mode (its light-mode card is pale). */
     private fun whiteSeekBar(bar: View): Boolean =
-        if (isLocked(bar)) night(bar) && GlassSettings[Surface.LOCK_CARD, night(bar)].enabled && !reducedTransparency(bar)
+        if (isLocked(bar)) isNight(bar) && GlassSettings[Surface.LOCK_CARD, isNight(bar)].enabled && !GlassAccessibility.reducedTransparency(bar.context)
         else inShade(bar) && glassPanel(bar)
 
     private val panelButtonCache = WeakHashMap<View, Boolean>()
@@ -1987,10 +1984,20 @@ class SystemUiPanels : IXposedHookLoadPackage {
         return named && (inControlCenter(v) || inShade(v))
     }
 
-    private fun idName(v: View): String? =
-        if (v.id == View.NO_ID) null else try { v.resources.getResourceEntryName(v.id) } catch (_: Throwable) { null }
-
     private val inVolumeCache = WeakHashMap<View, Boolean>()
+    private val inDetailCache = WeakHashMap<View, Boolean>()
+
+    /**
+     * Inside a tile's detail menu (long-press WLAN / Bluetooth...: `qs_detail`). Nubia paints that card itself, light
+     * in light mode and dark in dark mode, with text and icons coloured for it; ink chosen from what is behind the
+     * panel gave white rows over a dark patch and black rows over a light one on the same card (user report).
+     */
+    private fun inTileDetail(v: View): Boolean = inDetailCache.getOrPut(v) {
+        var p: Any? = v
+        var found = false
+        while (p is View) { if (idName(p) == "qs_detail") { found = true; break }; p = p.parent }
+        found
+    }
 
     /** Inside the volume flyout (`VolumeDialogBackView`); its root is registered for ink redraws. */
     private fun inVolume(v: View): Boolean {
@@ -2022,7 +2029,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
     /** Whether the panel holding [v] is glass, so dimmed and in need of light text and icons. */
     private fun glassPanel(v: View): Boolean {
         val surface = if (inVolume(v)) Surface.VOLUME else if (inControlCenter(v)) Surface.CONTROL_CENTER else Surface.NOTIFICATION
-        return GlassSettings[surface, night(v)].enabled && !reducedTransparency(v)
+        return GlassSettings[surface, isNight(v)].enabled && !GlassAccessibility.reducedTransparency(v.context)
     }
 
     private val ccHeaderCache = WeakHashMap<View, Boolean>()
@@ -2099,13 +2106,8 @@ class SystemUiPanels : IXposedHookLoadPackage {
      */
     private fun refreshShadeText(root: View) {
         keyguardAt = 0
-        root.post { redrawCards(); redrawContent(root) }
-        root.postDelayed({ keyguardAt = 0; redrawCards(); redrawContent(root) }, 350)
-    }
-
-    private fun redrawContent(v: View) {
-        if (v is android.widget.TextView || v is android.widget.ImageView || v is android.widget.ProgressBar) v.invalidate()
-        if (v is android.view.ViewGroup) for (i in 0 until v.childCount) redrawContent(v.getChildAt(i))
+        root.post { redrawCards(); redrawContent(root, progress = true) }
+        root.postDelayed({ keyguardAt = 0; redrawCards(); redrawContent(root, progress = true) }, 350)
     }
 
     /** A drawable hidden for one draw, without invalidating its view (that would redraw forever). */
@@ -2141,8 +2143,8 @@ class SystemUiPanels : IXposedHookLoadPackage {
     /** Draws the slider's cross-window blur on its unrotated FrameLayout wrapper so BlurRegion keeps pill corners. */
     private fun drawSliderParentBlur(vg: View, c: Canvas, spec: SliderParentSpec) {
         val bar = spec.bar.get() ?: run { dropBlur(vg); return }
-        val st = GlassSettings[Surface.CONTROL_CENTER, night(vg)]
-        if (!st.enabled || reducedTransparency(vg) || !dim.available || vg.width <= 0 || vg.height <= 0) {
+        val st = GlassSettings[Surface.CONTROL_CENTER, isNight(vg)]
+        if (!st.enabled || GlassAccessibility.reducedTransparency(vg.context) || !dim.available || vg.width <= 0 || vg.height <= 0) {
             dropBlur(vg); return
         }
         val d = bar.progressDrawable ?: return
@@ -2165,8 +2167,8 @@ class SystemUiPanels : IXposedHookLoadPackage {
      * progress fill and thumb. Null when nothing was drawn (the original track draws).
      */
     private fun drawSliderTrack(bar: android.widget.SeekBar, c: Canvas): HiddenTrack? {
-        val st = GlassSettings[Surface.CONTROL_CENTER, night(bar)]
-        if (!st.enabled || reducedTransparency(bar)) {
+        val st = GlassSettings[Surface.CONTROL_CENTER, isNight(bar)]
+        if (!st.enabled || GlassAccessibility.reducedTransparency(bar.context)) {
             dropBlur(bar)
             (bar.parent as? View)?.let { dropBlur(it) }
             return null
@@ -2276,18 +2278,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
     /** On-state control-centre tiles are solid accent fills; keep them. */
     private fun isSolid(c: Int) = Color.alpha(c) >= 0xE0 && !(Color.red(c) > 0xF0 && Color.green(c) > 0xF0 && Color.blue(c) > 0xF0)
 
-    private fun night(v: View) = (v.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-
-    /** "High contrast text" means opaque panels; re-read at most every 5 s (it is a settings read). */
-    private fun reducedTransparency(v: View): Boolean {
-        val now = SystemClock.uptimeMillis()
-        if (now - reducedAt > 5000) { reducedAt = now; reduced = GlassAccessibility.prefersReducedTransparency(v.context) }
-        return reduced
-    }
-
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val SYSTEMUI = "com.android.systemui"
         private var installed = false
         private const val SHADE_WINDOW = "NotificationShadeWindowView"
         private const val CC_WINDOW = "ControlPanelWindowView"
@@ -2297,11 +2288,13 @@ class SystemUiPanels : IXposedHookLoadPackage {
         private const val ASSIST_WINDOW = "MultiAppVolumesEntranceWindow"
         private const val PANEL_LUMA_MS = 120L
         private const val ASSIST_ROOT ="com.zte.feature.volume.zsound.VolumeAssistIconContainer"
-        private const val LAUNCHER_PKG = "com.zte.mifavor.launcher"
         /** The behind-panel capture: quarter size, GPU-blurred like the window blur (40 px at 100 %), first after 60 ms, then every frame. */
         private const val CAPTURE_SCALE = 0.25f
         private const val CAPTURE_DELAY_MS = 60L
         private const val CAPTURE_INTERVAL_MS = 16L
+        /** Once the panel has not moved for [CAPTURE_MOTION_HOLD_MS], capture 10 times a second. */
+        private const val CAPTURE_IDLE_INTERVAL_MS = 100L
+        private const val CAPTURE_MOTION_HOLD_MS = 700L
         /** Luminance map of what is behind the panels: 1/16 of the display, at most 4 times a second. */
         private const val LUMA_SCALE = 1f / 16f
         private const val LUMA_INTERVAL_MS = 250L

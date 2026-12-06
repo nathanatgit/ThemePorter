@@ -1,5 +1,7 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.LAUNCHER
+import dev.nebula.glass.hook.Host.TAG
 import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
@@ -104,7 +106,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
         instance = this
         freeResize()
         GlassSettings.addListener {
-            for (h in hosts.keys.toList()) guard { applyTitle(h); h.requestLayout(); style(h) }
+            for (h in hosts.keys.toList()) guard("widget") { applyTitle(h); h.requestLayout(); style(h) }
             for (t in inner.values.toList()) t.view.get()?.invalidate()   // their skins are cached draws
         }
         dev.nebula.glass.LightSourceController.addRedraw {
@@ -116,17 +118,17 @@ class LauncherWidgets : IXposedHookLoadPackage {
             XposedHelpers.findAndHookMethod(View::class.java, "onAttachedToWindow", object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
                     // The long-press menu, before Nubia measures and places it.
-                    if (popup != null && popup.isInstance(p.thisObject)) { guard { WidgetMenu.extend(p.thisObject as ViewGroup) }; return }
+                    if (popup != null && popup.isInstance(p.thisObject)) { guard("widget") { WidgetMenu.extend(p.thisObject as ViewGroup) }; return }
                     val v = p.thisObject as? AppWidgetHostView ?: return
-                    if (isTopLevel(v)) v.post { guard { track(v) } }
-                    else v.post { guard { topHost(v)?.let { h -> if (hosts[h]?.glass != null) styleInner(h, v) } } }
+                    if (isTopLevel(v)) v.post { guard("widget") { track(v) } }
+                    else v.post { guard("widget") { topHost(v)?.let { h -> if (hosts[h]?.glass != null) styleInner(h, v) } } }
                 }
             })
             XposedHelpers.findAndHookMethod(AppWidgetHostView::class.java, "updateAppWidget", RemoteViews::class.java,
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(p: MethodHookParam) {
                         val v = p.thisObject as AppWidgetHostView
-                        if (hosts.containsKey(v)) v.post { guard { applyTitle(v); style(v) } }
+                        if (hosts.containsKey(v)) v.post { guard("widget") { applyTitle(v); style(v) } }
                     }
                 })
             hookInk()
@@ -141,8 +143,8 @@ class LauncherWidgets : IXposedHookLoadPackage {
         hosts[host] = Styled(host.background)
         if (!attached) { attached = true; HookSettings.attach(host.context) }
         hookLayout(host.javaClass)
-        host.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> guard { style(v as AppWidgetHostView) } }
-        WallpaperBackdrop.sharedBlurred(host.context).addListener { guard { style(host) } }
+        host.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> guard("widget") { style(v as AppWidgetHostView) } }
+        WallpaperBackdrop.sharedBlurred(host.context).addListener { guard("widget") { style(host) } }
         applyTitle(host)
         host.requestLayout()
         style(host)
@@ -153,7 +155,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
         val state = hosts[host] ?: return
         val tweak = tweakOf(host)
         // The Home widgets look, with this widget's own corner when it has one (widget settings dialog).
-        val st = tweak.style(GlassSettings[Surface.HOME_WIDGET, night(host)])
+        val st = tweak.style(GlassSettings[Surface.HOME_WIDGET, isNight(host)])
         val content = contentOf(host)
         val backdrop = WallpaperBackdrop.sharedBlurred(host.context)
         val usable = st.enabled && tweak.glass && content != null && content.width > 0 && !backdrop.isLive && backdrop.bitmap != null
@@ -198,13 +200,13 @@ class LauncherWidgets : IXposedHookLoadPackage {
             if (state.transformed) { state.clipRadius = corner / state.scale; content!!.invalidateOutline() }
         }
         if (state.glass == null || !insets.contentEquals(state.insets)) {
-            val glass = GlassDrawable(host, Looks.base(Surface.HOME_WIDGET, host.context, night(host)), null,
+            val glass = GlassDrawable(host, Looks.base(Surface.HOME_WIDGET, host.context, isNight(host)), null,
                 prepare = { l ->
-                    val n = night(host)
+                    val n = isNight(host)
                     val s = tweakOf(host).style(GlassSettings[Surface.HOME_WIDGET, n])
                     Looks.style(l, Surface.HOME_WIDGET, dp, own, n, preBlurred = s.blur == 100, st = s)
                 }) {
-                val s = GlassSettings[Surface.HOME_WIDGET, night(host)]
+                val s = GlassSettings[Surface.HOME_WIDGET, isNight(host)]
                 if (!s.enabled) null
                 else (if (s.blur == 100) WallpaperBackdrop.sharedBlurred(host.context) else WallpaperBackdrop.shared(host.context))
                     .also { b -> host.rootView.takeIf { it.width > 0 }?.let { b.layoutTo(it.width, it.height) } }
@@ -255,7 +257,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
         host.getLocationOnScreen(inkAt)
         inkRect.set(c); inkRect.offset(inkAt[0].toFloat(), inkAt[1].toFloat())
         var l = wp.luminance(inkRect) ?: return
-        val body = Looks.body(Surface.HOME_WIDGET, st, night(host))
+        val body = Looks.body(Surface.HOME_WIDGET, st, isNight(host))
         val a = android.graphics.Color.alpha(body) / 255f
         l = a * android.graphics.Color.luminance(body or 0xFF000000.toInt()) + (1f - a) * l
         val light = when (inks[host]) {
@@ -286,11 +288,6 @@ class LauncherWidgets : IXposedHookLoadPackage {
         if (inks.remove(host) != null) contentOf(host)?.let { redrawContent(it) }
     }
 
-    private fun redrawContent(v: View) {
-        if (v is TextView || v is ImageView) v.invalidate()
-        if (v is ViewGroup) for (i in 0 until v.childCount) redrawContent(v.getChildAt(i))
-    }
-
     private val inkHostCache = WeakHashMap<View, AppWidgetHostView>()
 
     /** The glass widget [v] is drawn in, with an ink chosen; null otherwise (titles below the card included). */
@@ -307,7 +304,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
      * Applies whether or not the widget has glass; the colour field and shadow are put back after the draw.
      */
     private fun titleInk(tv: TextView, p: XC_MethodHook.MethodHookParam) {
-        if (!GlassSettings[Surface.HOME_WIDGET, night(tv)].enabled) return
+        if (!GlassSettings[Surface.HOME_WIDGET, isNight(tv)].enabled) return
         val h = topHost(tv) ?: return
         val labelView = label?.get()?.takeIf { it.isAttachedToWindow } ?: findLabel(tv.rootView)?.also { label = java.lang.ref.WeakReference(it) }
         val colour = when (tweakOf(h).ink(GlassSettings.config.shapes)) {
@@ -446,7 +443,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
     private fun drawInner(d: Drawable, c: android.graphics.Canvas, t: Inner): Boolean {
         val v = t.view.get() ?: return false
         val host = t.host.get() ?: return false
-        val st = GlassSettings[Surface.HOME_WIDGET, night(v)]
+        val st = GlassSettings[Surface.HOME_WIDGET, isNight(v)]
         if (!st.enabled || hosts[host]?.glass == null) return false
         val fill = innerFill(d) ?: return false
         val color = when (fill) {
@@ -477,9 +474,9 @@ class LauncherWidgets : IXposedHookLoadPackage {
             fill is GradientDrawable -> evenCorners(fill.cornerRadii?.takeIf { it.size == 8 } ?: GlassSkin.uniform(fill.cornerRadius), half, dp)
             else -> GlassSkin.uniform(outlineRadius(v) ?: (10 * dp))
         }
-        val base = if (Looks.dark(night(v))) 0x38FFFFFF else 0x73FFFFFF
+        val base = if (Looks.dark(isNight(v))) 0x38FFFFFF else 0x73FFFFFF
         // Inner elements are lighter than the card, whatever the colour.
-        val tint = Looks.body(Surface.HOME_WIDGET, st, night(v), base, INNER_TINT_ALPHA)
+        val tint = Looks.body(Surface.HOME_WIDGET, st, isNight(v), base, INNER_TINT_ALPHA)
         skin.draw(c, skinRect, r, tint, 0.6f * st.glow, dp, st)
         return true
     }
@@ -609,7 +606,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
     fun applyTitle(host: AppWidgetHostView) {
         val state = hosts[host] ?: return
         val tw = tweakOf(host)
-        val enabled = GlassSettings[Surface.HOME_WIDGET, night(host)].enabled
+        val enabled = GlassSettings[Surface.HOME_WIDGET, isNight(host)].enabled
         val show = if (!enabled) null else when (tw.title) { WidgetTweak.TITLE_SHOW -> true; WidgetTweak.TITLE_HIDE -> false; else -> null }
         val label = if (enabled) tw.label else ""
         val nubia = nubiaTitleOf(host)
@@ -686,7 +683,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
                     XposedBridge.hookMethod(m, object : XC_MethodHook() {
                         override fun afterHookedMethod(p: MethodHookParam) {
                             val h = p.thisObject as? AppWidgetHostView ?: return
-                            if (hosts.containsKey(h)) guard { arrange(h) }
+                            if (hosts.containsKey(h)) guard("widget") { arrange(h) }
                         }
                     })
                     Log.i(TAG, "widget layout hook on ${k.name}")
@@ -701,7 +698,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
     private fun arrange(host: AppWidgetHostView) {
         val state = hosts[host] ?: return
         val content = contentOf(host) ?: return
-        val enabled = GlassSettings[Surface.HOME_WIDGET, night(host)].enabled
+        val enabled = GlassSettings[Surface.HOME_WIDGET, isNight(host)].enabled
         val sh = GlassSettings.config.shapes
         val tw = tweakOf(host)
         // Nubia's placement, unless the content still carries our measurement (a layout pass without a measure).
@@ -825,7 +822,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
     fun refresh(host: AppWidgetHostView) {
         applyTitle(host)
         host.requestLayout()
-        host.post { guard { style(host); invalidateTree(host) } }
+        host.post { guard("widget") { style(host); invalidateTree(host) } }
     }
 
     /** Inner glass pills are drawn by the widget's own views: redraw them so an inner-corner change shows. */
@@ -1040,9 +1037,6 @@ class LauncherWidgets : IXposedHookLoadPackage {
         return v.javaClass.name.startsWith("com.android.launcher3")
     }
 
-    private fun night(v: View) = (v.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-        android.content.res.Configuration.UI_MODE_NIGHT_YES
-
     companion object {
         /** The colour's opacity on an inner element at full intensity. */
         private const val INNER_TINT_ALPHA = 0x6B
@@ -1062,8 +1056,6 @@ class LauncherWidgets : IXposedHookLoadPackage {
         private const val INNER_SIDE_GAP_DP = 6f
         private const val FLUSH_L = 1
         private const val FLUSH_R = 2
-        private const val TAG = "NebulaGlass"
-        private const val LAUNCHER = "com.zte.mifavor.launcher"
         private const val TITLE_ID = "launcher_widget_title_text_view_mfvclr"
         private const val OWN_TITLE = "nebula.widgetTitle"
         private const val BLUR_CARD = "com.android.internal.graphics.drawable.BackgroundBlurDrawable"
@@ -1076,9 +1068,5 @@ class LauncherWidgets : IXposedHookLoadPackage {
         /** The live hook, for [LauncherPopup] and [WidgetMenu]. */
         @Volatile var instance: LauncherWidgets? = null
             private set
-
-        private inline fun guard(block: () -> Unit) {
-            try { block() } catch (t: Throwable) { Log.e(TAG, "widget", t) }
-        }
     }
 }

@@ -1,5 +1,6 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.TAG
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.Canvas
@@ -21,7 +22,6 @@ import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.GlassSkin
 import dev.nebula.glass.Shapes
 import dev.nebula.glass.ui.L
-import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -285,7 +285,7 @@ internal class DockEditor private constructor(
             apply()
             val values = Bundle().apply { putString(Shapes.KEY_DOCK, draft.toJson().toString()) }
             val resolver = activity.applicationContext.contentResolver
-            io.execute {
+            dev.nebula.glass.Workers.io.execute {
                 try {
                     resolver.call(Uri.parse("content://${GlassSettings.LAYOUT_AUTHORITY}"), Shapes.CALL_SAVE_DOCK, null, values)
                 } catch (t: Throwable) { Log.e(TAG, "saving dock", t) }
@@ -301,7 +301,6 @@ internal class DockEditor private constructor(
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
         private const val BAR_DP = 48
         private const val HANDLE_DP = 9
         private const val GRAB_DP = 32
@@ -314,7 +313,6 @@ internal class DockEditor private constructor(
         private const val RIGHT = 3
         private const val TOP = 4
         private const val BOTTOM = 5
-        private val io = Executors.newSingleThreadExecutor()
 
         fun open(a: Activity, onClosed: () -> Unit): DockEditor {
             val root = a.window.decorView as ViewGroup

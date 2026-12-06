@@ -1,10 +1,9 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.LAUNCHER
+import dev.nebula.glass.hook.Host.TAG
 import android.app.WallpaperManager
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.Path
@@ -48,7 +47,7 @@ class LauncherDock : IXposedHookLoadPackage {
     override fun handleLoadPackage(app: XC_LoadPackage.LoadPackageParam) {
         if (app.packageName != LAUNCHER || app.processName != LAUNCHER) return
         HookSettings.load()
-        GlassSettings.addListener { guard { apply() } }
+        GlassSettings.addListener { guard("dock") { apply() } }
         dev.nebula.glass.LightSourceController.addRedraw { drawable?.invalidateSelf() }
         val hotseat = XposedHelpers.findClassIfExists("com.android.launcher3.Hotseat", app.classLoader) ?: run {
             Log.w(TAG, "Hotseat not found"); return
@@ -57,13 +56,13 @@ class LauncherDock : IXposedHookLoadPackage {
             XposedHelpers.findAndHookMethod(View::class.java, "onAttachedToWindow", object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
                     val v = p.thisObject as View
-                    if (hotseat.isInstance(v)) guard { install(v) }
+                    if (hotseat.isInstance(v)) guard("dock") { install(v) }
                 }
             })
             XposedHelpers.findAndHookMethod(WallpaperManager::class.java, "setWallpaperOffsets",
                 IBinder::class.java, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, object : XC_MethodHook() {
                     override fun afterHookedMethod(p: MethodHookParam) {
-                        guard { WallpaperBackdrop.setPageOffsets(p.args[1] as Float, p.args[2] as Float) }
+                        guard("dock") { WallpaperBackdrop.setPageOffsets(p.args[1] as Float, p.args[2] as Float) }
                     }
                 })
         } catch (t: Throwable) {
@@ -104,15 +103,13 @@ class LauncherDock : IXposedHookLoadPackage {
     }
 
     private fun registerSwitch(ctx: Context) {
-        ctx.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                val m = i.getStringExtra("mode") ?: return
-                // "settings" hands control back to the app's toggle.
-                forced = when (m) { "glass", "raw", "off" -> m; "settings" -> null; else -> return }
-                apply()
-                Log.i(TAG, "dock mode=${forced ?: "settings"} on=${isOn()}")
-            }
-        }, IntentFilter(SWITCH), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+        registerModeSwitch(ctx, SWITCH) { i ->
+            val m = i.getStringExtra("mode") ?: return@registerModeSwitch
+            // "settings" hands control back to the app's toggle.
+            forced = when (m) { "glass", "raw", "off" -> m; "settings" -> null; else -> return@registerModeSwitch }
+            apply()
+            Log.i(TAG, "dock mode=${forced ?: "settings"} on=${isOn()}")
+        }
     }
 
     /** Glass panel sized around the dock icons; drawn as the Hotseat background. */
@@ -161,7 +158,7 @@ class LauncherDock : IXposedHookLoadPackage {
         }
 
         override fun draw(canvas: Canvas) {
-            guard {
+            guard("dock") {
                 host.getLocationOnScreen(loc)
                 recX = loc[0]; recY = loc[1]
                 if (!panel()) return@guard
@@ -279,8 +276,6 @@ class LauncherDock : IXposedHookLoadPackage {
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val LAUNCHER = "com.zte.mifavor.launcher"
         const val SWITCH = "${GlassSettings.PKG}.DOCK"
 
         private val panelLock = Any()
@@ -301,10 +296,5 @@ class LauncherDock : IXposedHookLoadPackage {
 
         /** Redraws the panel now (the editor's live changes). */
         fun redraw() { panelHost?.get()?.let { it.background?.invalidateSelf(); it.invalidate() } }
-
-        /** A throw inside the launcher's draw or attach path must never escape. */
-        private inline fun guard(block: () -> Unit) {
-            try { block() } catch (t: Throwable) { Log.e(TAG, "dock", t) }
-        }
     }
 }

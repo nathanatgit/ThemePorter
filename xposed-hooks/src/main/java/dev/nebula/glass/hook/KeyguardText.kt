@@ -1,5 +1,7 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.SYSTEMUI
+import dev.nebula.glass.hook.Host.TAG
 import dev.nebula.glass.hook.xp.XposedBridge
 import android.app.Activity
 import android.content.BroadcastReceiver
@@ -42,7 +44,6 @@ class KeyguardText : IXposedHookLoadPackage {
     private val glass = GlassTextHost()
     private val checked = WeakHashMap<TextView, Boolean>()
     private val live: MutableSet<TextView> = Collections.newSetFromMap(WeakHashMap())
-    private var switchRegistered = false
     private var listening = false
 
     override fun handleLoadPackage(app: XC_LoadPackage.LoadPackageParam) {
@@ -183,15 +184,11 @@ class KeyguardText : IXposedHookLoadPackage {
     }
 
     private fun registerSwitch(ctx: Context) {
-        if (switchRegistered) return
-        switchRegistered = true
-        ctx.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                enabled = when (i.getStringExtra("mode")) { "glass" -> true; "stock" -> false; else -> return }
-                for (t in live.toList()) t.postInvalidate()
-                Log.i(TAG, "keyguard text mode=${if (enabled) "glass" else "stock"}")
-            }
-        }, IntentFilter(SWITCH), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+        registerModeSwitch(ctx, SWITCH) { i ->
+            enabled = i.glassMode() ?: return@registerModeSwitch
+            for (t in live.toList()) t.postInvalidate()
+            Log.i(TAG, "keyguard text mode=${if (enabled) "glass" else "stock"}")
+        }
     }
 
     private var wakeRegistered = false
@@ -228,12 +225,8 @@ class KeyguardText : IXposedHookLoadPackage {
         return dev.nebula.glass.WallpaperFilter.textTint(layout.filterMode, layout.filterColor)
     }
 
-    private fun idName(v: View): String? = GlassTextHost.idName(v)
-
     companion object {
-        private const val TAG = "NebulaGlass"
         private var installed = false
-        private const val SYSTEMUI = "com.android.systemui"
         const val SWITCH = "${GlassSettings.PKG}.KEYGUARDTEXT"
         /** `com.zte.mfvkeyguard.lockView` in SystemUI's MFVKeyguardPlayer plugin, `com.zte.lockscreen.base.lockView` in the stand-alone app. */
         private const val MAGAZINE_VIEW = ".lockView.CustomImageView"

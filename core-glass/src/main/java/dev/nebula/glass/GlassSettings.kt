@@ -33,7 +33,9 @@ enum class Surface(
     NOTIFICATION("notification", "Notification cards", "Notifications & control centre", true, "Nubia's shape"),
     CONTROL_CENTER("controlCenter", "Control centre tiles", "Notifications & control centre", true, "Nubia's shape"),
     /** The volume flyout (SystemUI's volume dialog), its music button and ZSound's per-app panel: its own page. */
-    VOLUME("volume", "Volume panel", "Notifications & control centre", true, "Nubia's shape");
+    VOLUME("volume", "Volume panel", "Notifications & control centre", true, "Nubia's shape"),
+    /** Tab bars, search fields, buttons, dial keys and menus in the stock Phone, Contacts, Messages, Gallery, Search, Files and Settings. */
+    SYSTEM_APPS("systemApps", "System apps", "Phone, Contacts, Messages, Gallery, Search, Files, Settings", true, "app's own shape");
 
     val isText get() = !hasCorner
 
@@ -55,7 +57,7 @@ enum class Surface(
     companion object {
         /** Surfaces that can have their own separated look and UI scope. */
         val PANELS by lazy {
-            listOf(APP_ICONS, FOLDER, HOME_WIDGET, DOCK, NOTIFICATION, CONTROL_CENTER, VOLUME, LOCK_WIDGET, WIDGET_BOARD)
+            listOf(APP_ICONS, FOLDER, HOME_WIDGET, DOCK, NOTIFICATION, CONTROL_CENTER, VOLUME, LOCK_WIDGET, WIDGET_BOARD, SYSTEM_APPS)
         }
     }
 }
@@ -852,7 +854,12 @@ object GlassSettings {
     const val ACTION_EDIT_SHAPES = "$PKG.EDIT_SHAPES"
     /** Icon sets written by the settings app, served to the launcher by the layout provider. */
     const val ICONSET_DIR = "iconsets"
-    val TARGETS = listOf("com.android.systemui", "com.zte.mifavor.launcher", "com.zte.mifavor.miboard", "com.android.settings")
+    /** Stock apps restyled by the System apps part (besides Settings' app icons). */
+    val SYSTEM_APPS = listOf(
+        "com.android.dialer", "com.android.contacts", "com.android.messaging", "com.android.gallery3d",
+        "com.zte.mifavor.zsearch", "zte.com.cn.filer", "com.android.settings",
+    )
+    val TARGETS = (listOf("com.android.systemui", "com.zte.mifavor.launcher", "com.zte.mifavor.miboard") + SYSTEM_APPS).distinct()
 
     @Volatile var config: GlassConfig = GlassConfig.defaults()
         private set

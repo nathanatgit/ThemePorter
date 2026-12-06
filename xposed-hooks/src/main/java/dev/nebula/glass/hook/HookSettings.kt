@@ -1,5 +1,6 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.TAG
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -15,7 +16,6 @@ import dev.nebula.glass.GlassSettings
  * Kept out of [GlassSettings] because the settings app has no Xposed classes at runtime.
  */
 object HookSettings {
-    private const val TAG = "NebulaGlass"
     private var loaded = false
     private var attached = false
 

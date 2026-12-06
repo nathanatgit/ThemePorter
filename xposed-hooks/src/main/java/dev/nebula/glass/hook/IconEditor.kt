@@ -1,5 +1,6 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.TAG
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ComponentName
@@ -38,7 +39,6 @@ import dev.nebula.glass.IconTone
 import dev.nebula.glass.Looks
 import dev.nebula.glass.Surface
 import dev.nebula.glass.ui.L
-import java.util.concurrent.Executors
 
 /**
  * The home screen's own icon editor (like iOS "Customize"): a Liquid Glass sheet over the live home screen with
@@ -401,7 +401,7 @@ internal class IconEditor private constructor(
             apply()
             val values = Bundle().apply { putString(IconStyle.KEY, draft.toJson().toString()) }
             val resolver = activity.applicationContext.contentResolver
-            io.execute {
+            dev.nebula.glass.Workers.io.execute {
                 try {
                     resolver.call(Uri.parse("content://${GlassSettings.LAYOUT_AUTHORITY}"), IconStyle.CALL_SAVE, null, values)
                 } catch (t: Throwable) { Log.e(TAG, "saving icon style", t) }
@@ -416,7 +416,6 @@ internal class IconEditor private constructor(
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
         const val SAMPLES = 4
         private const val HEADER_DP = 48
         private const val TILES_DP = 104
@@ -431,7 +430,6 @@ internal class IconEditor private constructor(
         private const val GLYPH_HUE = 5
         private const val GLYPH_SAT = 6
         private const val INTENSITY = 7
-        private val io = Executors.newSingleThreadExecutor()
 
         fun open(a: Activity, restyler: IconRestyler, samples: List<Pair<ComponentName, Bitmap>>, onClosed: () -> Unit): IconEditor {
             val root = a.window.decorView as ViewGroup

@@ -22,7 +22,7 @@ class NebulaModule : XposedModule() {
         listOf(
             LauncherDock(), LauncherFolders(), LauncherIcons(), LauncherPopup(), LauncherWidgets(),
             KeyguardGlass(), SystemUiPanels(), KeyguardText(), LockArrange(), LauncherClock(),
-            BoardGlass(), BoardBackdrop(), SystemAppIcons(), ZSoundPanels(),
+            BoardGlass(), BoardBackdrop(), SystemAppIcons(), ZSoundPanels(), AppGlass(),
         )
     }
 
@@ -52,6 +52,6 @@ class NebulaModule : XposedModule() {
     }
 
     private companion object {
-        const val TAG = "NebulaGlass"
+        const val TAG = Host.TAG
     }
 }

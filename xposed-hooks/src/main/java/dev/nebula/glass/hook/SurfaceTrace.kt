@@ -200,7 +200,7 @@ open class SurfaceTrace(
     private fun log(msg: String) = Log.i(TAG, msg)
 
     companion object {
-        internal const val TAG = "NebulaGlass"
+        internal const val TAG = Host.TAG
         internal const val DUMP_ACTION = "${dev.nebula.glass.GlassSettings.PKG}.DUMP"
     }
 }

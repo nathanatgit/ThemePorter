@@ -1,5 +1,6 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.TAG
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
@@ -24,7 +25,6 @@ import dev.nebula.glass.GlassSkin
 import dev.nebula.glass.GlassStyle
 import dev.nebula.glass.Shapes
 import dev.nebula.glass.ui.L
-import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -341,7 +341,7 @@ internal class ShapeEditor private constructor(
             apply()
             val values = Bundle().apply { putString(Shapes.KEY_SHAPES, draft.toJson().toString()) }
             val resolver = activity.applicationContext.contentResolver
-            io.execute {
+            dev.nebula.glass.Workers.io.execute {
                 try {
                     resolver.call(Uri.parse("content://${GlassSettings.LAYOUT_AUTHORITY}"), Shapes.CALL_SAVE_SHAPES, null, values)
                 } catch (t: Throwable) { Log.e(TAG, "saving shapes", t) }
@@ -357,7 +357,6 @@ internal class ShapeEditor private constructor(
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
         private const val BAR_DP = 48
         private const val HANDLE_DP = 9
         private const val GRAB_DP = 32
@@ -370,7 +369,6 @@ internal class ShapeEditor private constructor(
         private const val CORNER_HANDLE = 4
         /** 1 - cos 45 deg: how far in from the corner, on each axis, the arc's midpoint sits per unit of radius. */
         private const val ARC_45 = 0.29289f
-        private val io = Executors.newSingleThreadExecutor()
 
         fun open(a: Activity, onClosed: () -> Unit): ShapeEditor {
             val root = a.window.decorView as ViewGroup

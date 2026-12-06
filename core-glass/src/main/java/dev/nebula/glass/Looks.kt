@@ -107,7 +107,7 @@ object Looks {
         if (!st.tinted) return st.frosted(builtIn)
         val colour = when (s) {
             Surface.NOTIFICATION, Surface.CONTROL_CENTER -> toned(st.color, 0f, DEEP_TONE)
-            Surface.POPUP, Surface.HOME_WIDGET, Surface.WIDGET_BOARD ->
+            Surface.POPUP, Surface.HOME_WIDGET, Surface.WIDGET_BOARD, Surface.SYSTEM_APPS ->
                 if (dark(night)) toned(st.color, 0f, DEEP_TONE) else toned(st.color, PALE_TONE, 1f)
             Surface.LOCK_WIDGET, Surface.LOCK_SHORTCUT -> toned(st.color, 0f, GLYPH_TONE)
             else -> st.color
@@ -179,7 +179,7 @@ object Looks {
         val dp = ctx.resources.displayMetrics.density
         material = GlassMaterial.REGULAR
         blurAmount = when (s) {
-            Surface.POPUP -> 0.8f
+            Surface.POPUP, Surface.SYSTEM_APPS -> 0.8f
             Surface.DOCK -> 0.5f
             Surface.APP_ICONS, Surface.FOLDER, Surface.HOME_WIDGET -> 0.0625f
             else -> 0.9f
@@ -197,6 +197,8 @@ object Looks {
         Surface.APP_ICONS -> if (dark(night)) 0x3014161C else 0x34FFFFFF
         Surface.FOLDER -> if (dark(night)) 0x3618181C else 0x38FFFFFF
         Surface.POPUP -> if (dark(night)) 0xB82A2A2E.toInt() else 0xB8F7F7F9.toInt()
+        // iOS 26 controls: a light, clear-ish white glass over app content; dark grey in dark mode.
+        Surface.SYSTEM_APPS -> if (dark(night)) 0x8C2C2C30.toInt() else 0x9EFAFAFC.toInt()
         Surface.DOCK -> if (dark(night)) 0x26101014 else 0x22FFFFFF
         Surface.HOME_WIDGET -> if (dark(night)) 0x7A1C1C1E else 0x7AF4F5F7
         // Dark: a dark grey material (iOS dark), not a white lift, so cards sit in Nubia's dark panel.
@@ -210,6 +212,7 @@ object Looks {
         Surface.APP_ICONS -> 0.95f
         Surface.FOLDER -> 0.8f
         Surface.POPUP -> 0.7f
+        Surface.SYSTEM_APPS -> 0.75f
         Surface.DOCK -> 1f
         Surface.HOME_WIDGET -> 0.7f
         Surface.NOTIFICATION -> 0.9f

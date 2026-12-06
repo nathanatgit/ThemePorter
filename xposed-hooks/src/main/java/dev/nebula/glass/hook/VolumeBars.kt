@@ -1,6 +1,5 @@
 package dev.nebula.glass.hook
 
-import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.view.View
@@ -23,7 +22,7 @@ internal object VolumeBars {
 
     /** True when [v] was drawn as glass (Nubia's onDraw is then skipped). */
     fun draw(v: View, c: Canvas): Boolean {
-        val night = (v.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val night = GlassSettings.isNight(v.context)
         val st = GlassSettings[Surface.VOLUME, night]
         if (!st.enabled) return false
         fun f(n: String) = XposedHelpers.getFloatField(v, n)

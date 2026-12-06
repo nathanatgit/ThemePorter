@@ -2,6 +2,8 @@
 
 package com.nathanhanapps.nebulathemestudio.ui
 
+import com.nathanhanapps.nebulathemestudio.ui.liquid.GlassIntSlider
+import com.nathanhanapps.nebulathemestudio.ui.liquid.GlassToggle
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,9 +43,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -287,9 +287,36 @@ private fun PartToggles(state: GlassUiState, viewModel: GlassViewModel, actions:
                 FilledTonalButton(onClick = viewModel::editDockOnHomeScreen, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                     Text(L("Edit on home screen"), maxLines = 2)
                 }
+            GlassSurface.SYSTEM_APPS -> AppScopeRow(viewModel)
             else -> Unit
         }
     }
+}
+
+/**
+ * The stock apps (Phone, Contacts, Messages, Gallery, Search, Files, Settings) need to be ticked in Vector's scope for
+ * the module: this names the ones still missing and asks Vector to add them (Vector shows its own prompt).
+ */
+@Composable
+private fun AppScopeRow(viewModel: GlassViewModel) {
+    val ctx = LocalContext.current
+    var missing by remember { mutableStateOf(viewModel.missingAppScope()) }
+    if (missing.isEmpty()) return
+    Text(
+        L("Not yet in Vector's scope: %d apps").format(missing.size),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+    FilledTonalButton(
+        onClick = {
+            viewModel.requestAppScope { ok ->
+                missing = viewModel.missingAppScope()
+                if (!ok) Toast.makeText(ctx, L("Tick the apps in Vector, then restart them"), Toast.LENGTH_LONG).show()
+            }
+        },
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+    ) { Text(L("Add to scope"), maxLines = 2) }
 }
 
 @Composable
@@ -780,7 +807,7 @@ private fun GlassSwitchRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        GlassToggle(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -797,11 +824,7 @@ private fun IntSliderRow(
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text(display, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Slider(
-            value = value.coerceIn(range.first, range.last).toFloat(),
-            onValueChange = { onChange(it.roundToInt().coerceIn(range.first, range.last)) },
-            valueRange = range.first.toFloat()..range.last.toFloat(),
-        )
+        GlassIntSlider(value = value.coerceIn(range.first, range.last), onValueChange = onChange, range = range)
     }
 }
 

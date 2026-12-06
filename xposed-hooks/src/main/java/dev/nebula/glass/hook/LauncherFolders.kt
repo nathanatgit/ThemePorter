@@ -1,10 +1,9 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.LAUNCHER
+import dev.nebula.glass.hook.Host.TAG
 import dev.nebula.glass.hook.xp.XposedBridge
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
@@ -42,9 +41,8 @@ class LauncherFolders : IXposedHookLoadPackage {
     /** Tile host → its X1.a. A background drawable is only re-recorded when the drawable itself is invalidated. */
     private val tiles = WeakHashMap<View, Drawable>()
     private val rect = RectF()
-    /** Screen position each tile's backdrop was recorded at; packed x shl 32 | y. */
-    private val recordedAt = WeakHashMap<View, Long>()
-    private val roots: MutableSet<View> = java.util.Collections.newSetFromMap(WeakHashMap())
+    /** Tiles whose lens recorded, re-recorded when a page move shifts them. */
+    private val moves = MoveWatch("folder watch", active = { enabled }) { tiles[it]?.invalidateSelf() }
     private val loc = IntArray(2)
     private val visible = android.graphics.Rect()
 
@@ -105,9 +103,7 @@ class LauncherFolders : IXposedHookLoadPackage {
         val root = host.rootView
         if (root.width > 0) source.layoutTo(root.width, root.height)
         tiles[host] = d
-        host.getLocationOnScreen(loc)
-        recordedAt[host] = (loc[0].toLong() shl 32) or (loc[1].toLong() and 0xffffffffL)
-        watch(root)
+        moves.recorded(host)
         val lens = lenses.getOrPut(host) { Looks.base(Surface.FOLDER, host.context, night) }
         val dp = host.resources.displayMetrics.density
         Looks.style(lens, Surface.FOLDER, dp, 16 * dp, night = night, preBlurred = preBlurred, st = style,
@@ -212,24 +208,6 @@ class LauncherFolders : IXposedHookLoadPackage {
         return if ((c ushr 24) < 0x40) (c and 0xFFFFFF) or (0x59 shl 24) else c
     }
 
-    /**
-     * Pages may move by translation rather than scroll, so check every frame: a tile whose
-     * screen position differs from where its backdrop was recorded is re-recorded.
-     */
-    private fun watch(root: View) {
-        if (!roots.add(root)) return
-        root.viewTreeObserver.addOnPreDrawListener {
-            if (enabled) try {
-                for ((t, d) in tiles) {
-                    if (!t.isAttachedToWindow || !t.getGlobalVisibleRect(visible)) continue
-                    t.getLocationOnScreen(loc)
-                    val now = (loc[0].toLong() shl 32) or (loc[1].toLong() and 0xffffffffL)
-                    if (recordedAt[t] != now) d.invalidateSelf()
-                }
-            } catch (t: Throwable) { Log.e(TAG, "folder watch", t) }
-            true
-        }
-    }
 
     private fun invalidateVisibleTiles() {
         for ((t, d) in tiles) if (t.isAttachedToWindow && t.getGlobalVisibleRect(visible)) d.invalidateSelf()
@@ -249,18 +227,14 @@ class LauncherFolders : IXposedHookLoadPackage {
     }
 
     private fun registerSwitch(ctx: Context) {
-        ctx.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                enabled = when (i.getStringExtra("mode")) { "glass" -> true; "stock" -> false; else -> return }
-                for (d in tiles.values) d.invalidateSelf()
-                Log.i(TAG, "folder mode=${if (enabled) "glass" else "stock"}")
-            }
-        }, IntentFilter(SWITCH), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+        registerModeSwitch(ctx, SWITCH) { i ->
+            enabled = i.glassMode() ?: return@registerModeSwitch
+            for (d in tiles.values) d.invalidateSelf()
+            Log.i(TAG, "folder mode=${if (enabled) "glass" else "stock"}")
+        }
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val LAUNCHER = "com.zte.mifavor.launcher"
         const val SWITCH = "${GlassSettings.PKG}.FOLDER"
 
         /** The live hook, for [ShapeEditor]. */

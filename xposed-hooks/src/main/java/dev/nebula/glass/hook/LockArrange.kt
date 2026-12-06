@@ -1,5 +1,7 @@
 package dev.nebula.glass.hook
 
+import dev.nebula.glass.hook.Host.SYSTEMUI
+import dev.nebula.glass.hook.Host.TAG
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.KeyguardManager
@@ -908,8 +910,6 @@ class LockArrange : IXposedHookLoadPackage {
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val SYSTEMUI = "com.android.systemui"
         private var installed = false
 
         private var pinTraceAt = 0L

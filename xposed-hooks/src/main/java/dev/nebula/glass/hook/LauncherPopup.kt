@@ -1,10 +1,8 @@
 package dev.nebula.glass.hook
 
-import android.content.BroadcastReceiver
+import dev.nebula.glass.hook.Host.LAUNCHER
+import dev.nebula.glass.hook.Host.TAG
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
 import android.util.Log
 import android.view.View
@@ -50,7 +48,7 @@ class LauncherPopup : IXposedHookLoadPackage {
             XposedHelpers.findAndHookMethod(View::class.java, "onAttachedToWindow", object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) {
                     val v = p.thisObject as View
-                    if (enabled && popup.isInstance(v)) v.post { guard { style(v as ViewGroup) } }
+                    if (enabled && popup.isInstance(v)) v.post { guard("popup") { style(v as ViewGroup) } }
                 }
             })
             Log.i(TAG, "popup glass hooks installed")
@@ -62,7 +60,7 @@ class LauncherPopup : IXposedHookLoadPackage {
     private fun style(popup: ViewGroup) {
         val ctx = popup.context
         HookSettings.attach(ctx)
-        val night = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val night = GlassSettings.isNight(ctx)
         // Read per menu: the settings app can't be open over one.
         val st = GlassSettings[Surface.POPUP, night]
         if (!st.enabled) return
@@ -182,22 +180,14 @@ class LauncherPopup : IXposedHookLoadPackage {
     }
 
     private fun registerSwitch(ctx: Context) {
-        ctx.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                when (i.getStringExtra("mode")) { "glass" -> enabled = true; "stock" -> enabled = false }
-                i.getStringExtra("style")?.takeIf { it == "native" || it == "pill" }?.let { style = it }
-                Log.i(TAG, "popup mode=${if (enabled) "glass" else "stock"} style=$style (applies to the next popup)")
-            }
-        }, IntentFilter(SWITCH), android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+        registerModeSwitch(ctx, SWITCH) { i ->
+            when (i.getStringExtra("mode")) { "glass" -> enabled = true; "stock" -> enabled = false }
+            i.getStringExtra("style")?.takeIf { it == "native" || it == "pill" }?.let { style = it }
+            Log.i(TAG, "popup mode=${if (enabled) "glass" else "stock"} style=$style (applies to the next popup)")
+        }
     }
 
     companion object {
-        private const val TAG = "NebulaGlass"
-        private const val LAUNCHER = "com.zte.mifavor.launcher"
         const val SWITCH = "${GlassSettings.PKG}.POPUP"
-
-        private inline fun guard(block: () -> Unit) {
-            try { block() } catch (t: Throwable) { Log.e(TAG, "popup", t) }
-        }
     }
 }
