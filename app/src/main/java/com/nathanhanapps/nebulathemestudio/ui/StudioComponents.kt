@@ -68,7 +68,7 @@ data class StudioPart(
                 listOf(GlassSurface.FOLDER), GlassSurface.FOLDER),
             StudioPart(L("Long-press menu"), L("App and home screen menus"), R.drawable.ic_more, 0xFFBF5AF2,
                 listOf(GlassSurface.POPUP), null),
-            StudioPart(L("System apps"), L("Tab bars, search, buttons and menus in stock apps"), R.drawable.ic_phone, 0xFF30D158,
+            StudioPart(L("System apps (Experimental)"), L("Tab bars, search, buttons and menus in stock apps"), R.drawable.ic_phone, 0xFF30D158,
                 listOf(GlassSurface.SYSTEM_APPS), GlassSurface.SYSTEM_APPS),
         )
 

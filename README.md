@@ -11,7 +11,7 @@ It replaces both earlier projects in this repository: the [nebulaColorize](https
 
 It needs **Vector or LSPosed**. Without the module enabled, the app still opens and keeps its settings, but nothing on the phone changes. Everything runs offline. The only network request is **Check for updates** (Settings → About), which asks GitHub for a newer release only when you tap it.
 
-**Download:** [latest release](https://github.com/nathanatgit/ThemePorter/releases/latest) (v1.1.1).
+**Download:** [latest release](https://github.com/nathanatgit/ThemePorter/releases/latest) (v1.2.0).
 
 ## What it looks like
 

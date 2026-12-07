@@ -14,6 +14,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -90,6 +91,16 @@ class AppGlass : IXposedHookLoadPackage {
         var droplet: GlassMotion.Droplet? = null
         /** MENU / SHEET: the original panel's corner (from its outline), or -1 when unknown. */
         var panelRadius = -1f
+        /**
+         * MENU / SHEET: the activity window under this popup / dialog (its DecorView). The panel is in a window of
+         * its own, so its lens refracts that window through [backdrop] (never its own window: no recording loop).
+         */
+        var owner: java.lang.ref.WeakReference<View>? = null
+        var backdrop: WindowBackdrop? = null
+        /** A dialog's dim behind it (ARGB), painted over the backdrop. */
+        var veil = 0
+        var lens: LensGlass? = null
+        var lensNight = false
         /** Mirrored BAR: its tabs, drawn in compact slots of [slotW] starting at [slotLeft] (host px). */
         val tabs = ArrayList<View>()
         var slotW = 0f
@@ -121,6 +132,12 @@ class AppGlass : IXposedHookLoadPackage {
     private val presses = WeakHashMap<View, GlassMotion.Press>()
     /** Mirrored buttons and fields: Kyant's interactive press (swell, rubber-band follow, light). */
     private val liquids = WeakHashMap<View, GlassMotion.LiquidPress>()
+    /** Top search fields on their way to the bottom: drawn nowhere until they get there (no flash at the top). */
+    private val pendingDocks = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    /** Per window: where its last docked pill rested with the keyboard closed (a new one rises from there). */
+    private val lastDockCy = WeakHashMap<View, Float>()
+    /** A shown menu panel's anchor button, in the panel's px (where its exit morph flows back to). */
+    private val morphAnchors = WeakHashMap<View, android.graphics.RectF>()
     private val xf = FloatArray(4)
     /** Page titles drawn by their header's mirror (hidden in the content while it shows). */
     private val hiddenTitles = WeakHashMap<View, Boolean>()
@@ -129,10 +146,46 @@ class AppGlass : IXposedHookLoadPackage {
     private val overlaid = WeakHashMap<View, Int>()
     /** Scrolling views given room at their top for the header (their own top padding before). */
     private val padded = WeakHashMap<View, Int>()
+    /** The room (px) last added at the top of each [padded] view. */
+    private val roomOf = WeakHashMap<View, Int>()
     /** Scrolling views given room at their bottom for a bottom bar (their own bottom padding before). */
     private val paddedBottom = WeakHashMap<View, Int>()
     /** translationY we set to lift a bottom tab bar (and the dial pad above it) off the screen's bottom edge. */
     private val lifted = WeakHashMap<View, Float>()
+    /** Search fields moved to the bottom of their window (iOS 26): where they came from. */
+    private class Dock(val parent: ViewGroup, val index: Int, val lp: ViewGroup.LayoutParams, val frame: android.widget.FrameLayout, val parentX: Int, val h0: Int, val parentH0: Int) {
+        /** The parent's own layout height before it was held at its old size (it grew once the field left). */
+        var parentLpH: Int? = null
+        /** The field's own side padding before its controls were moved in from the pill's round ends. */
+        var padL = 0
+        var padR = 0
+        /** The round button beside it, when it was moved up to line up with the field. */
+        var fab: java.lang.ref.WeakReference<View>? = null
+        /** Keyboard state last placed for (a change squashes the pill). */
+        var imeOpen = false
+        /** While the keyboard slides, the pill rides on it (window y of its centre with the keyboard closed). */
+        var imeAnim = false
+        var imeEndAt = 0L
+        var closedCy = Float.NaN
+        var gap = 0f
+        /** Top (window px) of fixed content the pill must rest above (Files' storage line), MAX_VALUE when none. */
+        var obstacle = Float.MAX_VALUE
+        var obstacleAt = 0L
+        /** A round button of ours beside the pill (Files' storage ring), and the app's view it replaces (hidden). */
+        var accessory: View? = null
+        var replaced: View? = null
+        /** Moves (keyboard up / down, a lifted bar) spring from where the pill was; [sx] / [sy] its liquid squash. */
+        val springs: GlassMotion.Springs = GlassMotion.Springs { if (!imeAnim) frame.translationY = y.value; frame.getChildAt(0)?.invalidate() }
+        val y: GlassMotion.Spring = springs.add(0f, 0.82f, 320f, 0.5f)
+        val sx = springs.add(1f, 0.5f, 380f, 0.001f)
+        val sy = springs.add(1f, 0.5f, 380f, 0.001f)
+    }
+    private val docks = WeakHashMap<View, Dock>()
+    /** Scrollers whose bottom padding no longer clips their rows (they run on under the bottom glass). */
+    private val unclipped = WeakHashMap<View, Boolean>()
+    /** Lists stretched down to the window's bottom: their bottom margin, padding and parent's clipToPadding before. */
+    private val stretched = WeakHashMap<View, IntArray>()
+    private val bottomsAt = WeakHashMap<View, Long>()
     /** The view a bar's lift is applied to (the bar or its wrapper). */
     private val liftedBy = WeakHashMap<View, View>()
     /** Lists raised to the top of a page under a header (Contacts' list below its search field): their top margin before. */
@@ -200,7 +253,7 @@ class AppGlass : IXposedHookLoadPackage {
                             "stock" -> { enabled = false; redrawAll() }
                             "dump" -> lastActivity?.get()?.window?.decorView?.let { dump(it, 0) }
                         }
-                        Log.i(TAG, "app glass mode=${if (enabled) "glass" else "stock"}")
+                        Log.i(TAG, "app glass mode=${if (enabled) "glass" else "stock"} night=${lastActivity?.get()?.window?.decorView?.let { isNight(it) }} sys=${GlassSettings.systemNight()} app=${(a.applicationContext.resources.configuration.uiMode and 0x30)}")
                     }
                 }
             })
@@ -244,10 +297,16 @@ class AppGlass : IXposedHookLoadPackage {
                     // search button), which keeps its fill.
                     val bg = v.background
                     // A field's plate may be a state list (Contacts' search_plate), not only a GradientDrawable.
-                    if (bg != null && bg !is android.graphics.drawable.RippleDrawable && on() &&
-                        (bg is GradientDrawable || drawingRole == Role.FIELD) &&
-                        (drawingRole == Role.BUTTON ||
-                            ((drawingRole == Role.BAR || drawingRole == Role.FIELD || (drawingRole == null && barOf(v) != null)) && neutral(bg))))
+                    // Recorded outside the mirror too: a child that alone changed (focus, hint) is re-recorded by the
+                    // window's own traversal, with no mirror drawing; its glass ancestor still decides.
+                    if (bg == null || bg is android.graphics.drawable.RippleDrawable || !on()) return
+                    val role = drawingRole ?: when {
+                        barOf(v) != null -> Role.BAR
+                        fieldOf(v) != null -> Role.FIELD
+                        else -> null
+                    }
+                    if ((bg is GradientDrawable || role == Role.FIELD) &&
+                        (role == Role.BUTTON || ((role == Role.BAR || role == Role.FIELD) && neutral(bg))))
                         p.result = null
                     return
                 }
@@ -271,7 +330,7 @@ class AppGlass : IXposedHookLoadPackage {
                 val v = p.thisObject as View
                 // A mirrored control draws only inside its mirror (which draws it above the glass).
                 if (mirrors.isNotEmpty()) {
-                    if (drawingHost !== v && mirrors[v]?.active == true) { p.result = null; return }
+                    if (drawingHost !== v && (mirrors[v]?.active == true || v in pendingDocks)) { p.result = null; return }
                     // Nubia's own frosted bar effect (an opaque blurred bitmap): it would cover the glass in a mirror, and
                     // in the page it is a grey slab behind the glass bar once content scrolls under (user report).
                     if (effects[v] == true && (drawingHost != null || besideGlassBar(v))) { p.result = null; return }
@@ -386,7 +445,7 @@ class AppGlass : IXposedHookLoadPackage {
                 if (!t.touching) return false
                 t.touching = false
                 t.upAt = android.os.SystemClock.uptimeMillis()
-                val sel = t.tabs.indexOfFirst { it.isSelected || it.isActivated }
+                val sel = t.tabs.indexOfFirst { tabOn(it) }
                 val idx = if (ev.actionMasked == MotionEvent.ACTION_CANCEL && !t.taken) sel.coerceAtLeast(0)
                     else lt.value.target.roundToInt().coerceIn(0, n - 1)
                 lt.up(idx)
@@ -418,6 +477,8 @@ class AppGlass : IXposedHookLoadPackage {
         val names = namesOf(v.javaClass)
         val role = when {
             id != null && id in KEY_IDS && v is ViewGroup -> Role.KEY
+            // Calculator keys keep their own fills (on its white page frosted keys vanish), with the glass rim and sheen.
+            v is android.widget.TextView && v.background != null && (v.parent as? View)?.let { idOf(it) } in CALC_PAD_IDS -> Role.ACCENT
             id != null && id in ACCENT_IDS -> Role.ACCENT
             id != null && id in PANEL_IDS -> Role.PANEL
             names.any { it == "AppBarLayout" } -> Role.HEADER
@@ -495,7 +556,12 @@ class AppGlass : IXposedHookLoadPackage {
     private fun syncLayer(layer: GlassLayer) {
         val dirty = layer.content.isDirty
         val glassOn = on()
+        if (glassOn) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - (bottomsAt[layer] ?: 0L) > UNDER_CHECK_MS) { bottomsAt[layer] = now; openBottoms(layer.content, layer.decor.height, 0) }
+        } else if (unclipped.isNotEmpty() || stretched.isNotEmpty()) restoreBottoms(layer.content)
         layer.backdrop.layoutTo(layer.decor.width + layer.decor.left, layer.decor.height + layer.decor.top)
+        groupButtons(layer)
         // The bottom edge glass refracts whatever scrolls behind the navigation bar.
         if (dirty || layer.edgeLens == null) layer.invalidate()
         var i = layer.childCount - 1
@@ -525,6 +591,11 @@ class AppGlass : IXposedHookLoadPackage {
                 // out (Nubia's bar effect, inner pills) or puts back are drawn again under the new rules.
                 invalidateTree(host)
             }
+            if (targets[host]?.role == Role.FIELD) {
+                if (st == null || !st.enabled) undock(host)
+                else if (docks[host] != null) placeDock(host, layer)
+                else if (host.isShown && host.width > 0) dockField(host, layer)
+            }
             if (!show) { if (m.visibility != View.GONE) m.visibility = View.GONE; continue }
             if (m.visibility != View.VISIBLE) m.visibility = View.VISIBLE
             when (targets[host]?.role) {
@@ -536,10 +607,13 @@ class AppGlass : IXposedHookLoadPackage {
             val header = targets[host]?.role == Role.HEADER
             // Frame in window px: a header runs from the window's top edge (behind the status bar) to its visible
             // bottom; anything else is the control plus the shadow margin.
-            val x = if (header) 0 else loc[0] - m.margin
-            val y = if (header) 0 else loc[1] - m.margin
-            val w = if (header) layer.decor.width else host.width + 2 * m.margin
-            val h = if (header) visible.bottom else host.height + 2 * m.margin
+            val group = groupOf[host]
+            val state = if (group == null) 0 else if (group.members[0] === host) 1 else 2
+            val u = group?.union?.takeIf { state == 1 }
+            val x = if (header) 0 else (u?.left ?: loc[0]) - m.margin
+            val y = if (header) 0 else (u?.top ?: loc[1]) - m.margin
+            val w = if (header) layer.decor.width else (u?.width() ?: host.width) + 2 * m.margin
+            val h = if (header) visible.bottom else (u?.height() ?: host.height) + 2 * m.margin
             m.ox = (loc[0] - x).toFloat()
             m.oy = (loc[1] - y).toFloat()
             m.fw = w
@@ -548,6 +622,9 @@ class AppGlass : IXposedHookLoadPackage {
             // header) follow content changes at most every BACKDROP_MS, plus one catch-up once it stops; their own
             // changes (press, text, icon) and moves redraw them at once.
             var changed = host.isDirty
+            if (state != m.groupState) { m.groupState = state; changed = true }
+            // A grouped button is drawn by its group's first one: its press / icon changes redraw that one.
+            if (state == 2 && host.isDirty) group?.members?.get(0)?.let { mirrors[it]?.invalidate() }
             if (dirty) {
                 val now = android.os.SystemClock.uptimeMillis()
                 if (targets[host]?.role == Role.BAR || now - m.drawnAt >= BACKDROP_MS) changed = true
@@ -581,7 +658,7 @@ class AppGlass : IXposedHookLoadPackage {
             while (pv != null && pv !== layer.decor) { a *= pv.alpha; pv = pv.parent as? View }
             if (m.alpha != a) m.alpha = a
             // Partly scrolled out of its parent: clip the glass to what is visible of the control.
-            val full = header || (visible.width() >= host.width && visible.height() >= host.height)
+            val full = header || u != null || (visible.width() >= host.width && visible.height() >= host.height)
             val clip = if (full) null else Rect(visible.left - x, visible.top - y, visible.right - x, visible.bottom - y)
             if (clip != m.clipBounds) m.clipBounds = clip
             if (changed) m.invalidate()
@@ -611,7 +688,7 @@ class AppGlass : IXposedHookLoadPackage {
     private fun paintMirror(m: GlassMirror, c: Canvas) {
         val host = m.host
         val t = targets[host] ?: return
-        if (!m.active) return
+        if (!m.active || host in pendingDocks) return
         m.drawnAt = android.os.SystemClock.uptimeMillis()
         val dp = host.resources.displayMetrics.density
         val (st, night) = style(host)
@@ -621,6 +698,16 @@ class AppGlass : IXposedHookLoadPackage {
             else -> Unit
         }
         if (!shapeOf(host, t, dp)) return
+        val group = groupOf[host]
+        // A grouped button is drawn inside its group's capsule by the group's first button.
+        if (group != null && group.members[0] !== host) return
+        if (group != null) {
+            host.getLocationInWindow(loc)
+            t.rect.set((group.union.left - loc[0]).toFloat() + dp, (group.union.top - loc[1]).toFloat() + dp,
+                (group.union.right - loc[0]).toFloat() - dp, (group.union.bottom - loc[1]).toFloat() - dp)
+            val rr = t.rect.height() / 2f
+            t.radii.fill(rr); t.r4.fill(rr)
+        }
         val bar = t.role == Role.BAR && compactBar(host, t, dp)
         mirrorRect.set(t.rect)
         mirrorRect.offset(m.ox, m.oy)
@@ -636,7 +723,11 @@ class AppGlass : IXposedHookLoadPackage {
             c.translate(4 * dp * Math.signum(f) * (1f - (1f - e) * (1f - e)), 0f)
             val sc = 1f + 16 * dp / mirrorRect.width() * p
             c.scale(sc, sc, mirrorRect.centerX(), mirrorRect.centerY())
-        } else if (lp != null) {
+        }
+        docks[host]?.takeIf { !it.springs.resting }?.let { d ->
+            c.scale(d.sx.value, d.sy.value, mirrorRect.centerX(), mirrorRect.centerY())
+        }
+        if (lt == null && lp != null && group == null) {
             lp.transform(mirrorRect.width(), mirrorRect.height(), (if (t.role == Role.FIELD) FIELD_GROW_DP else BUTTON_GROW_DP) * dp, xf)
             c.translate(xf[2], xf[3])
             c.scale(xf[0], xf[1], mirrorRect.centerX(), mirrorRect.centerY())
@@ -659,7 +750,8 @@ class AppGlass : IXposedHookLoadPackage {
             c.drawRoundRect(mirrorRect, t.radii[0], t.radii[0], accentPaint)
             skin.draw(c, mirrorRect, t.radii, 0, spec, dp, st)
         }
-        if (lp != null) drawLight(c, mirrorRect, t.radii, lp.light, lp.touchX + m.ox, lp.touchY + m.oy, night)
+        if (group != null) drawGroupLights(m, group, c, dp, night)
+        else if (lp != null) drawLight(c, mirrorRect, t.radii, lp.light, lp.touchX + m.ox, lp.touchY + m.oy, night)
         c.restoreToCount(save)
         if (lt != null) {
             drawingHost = host
@@ -672,9 +764,84 @@ class AppGlass : IXposedHookLoadPackage {
             } finally { drawingHost = null; drawingRole = null }
         } else {
             if (t.role == Role.BAR) { c.translate(m.ox, m.oy); drawDroplet(host, t, c, dp, night); c.translate(-m.ox, -m.oy) }
-            drawHost(m, host, t, c)
+            if (group != null) drawGroupHosts(m, group, c) else drawHost(m, host, t, c)
         }
         c.restoreToCount(outer)
+    }
+
+    /** Toolbar buttons that touch (their circles drawn side by side), drawn as one capsule; [union] in window px. */
+    private class Group(val members: List<View>, val union: Rect)
+    private val groupOf = WeakHashMap<View, Group>()
+    private val groupRects = HashMap<View, Rect>()
+
+    /**
+     * iOS 26 groups neighbouring toolbar buttons in one glass capsule. Neutral round toolbar buttons of the same row
+     * with less than [GROUP_GAP_DP] between them form a group (their circles would otherwise touch).
+     */
+    private fun groupButtons(layer: GlassLayer) {
+        val hosts = ArrayList<View>(4)
+        for (i in 0 until layer.childCount) {
+            val m = layer.getChildAt(i) as? GlassMirror ?: continue
+            val h = m.host
+            groupOf.remove(h)
+            if (!m.active || targets[h]?.role != Role.BUTTON || !h.isShown || h.width <= 0 || h.height <= 0) continue
+            if ((m.accent ?: 0) != 0 || h.width.toFloat() / h.height > 1.35f || h.height.toFloat() / h.width > 1.35f) continue
+            if (!inToolbar(h) || discOf(h) != null) continue
+            hosts.add(h)
+        }
+        if (hosts.size < 2) return
+        val dp = layer.resources.displayMetrics.density
+        groupRects.clear()
+        for (h in hosts) { h.getLocationInWindow(loc); groupRects[h] = Rect(loc[0], loc[1], loc[0] + h.width, loc[1] + h.height) }
+        hosts.sortBy { groupRects[it]!!.left }
+        var run = ArrayList<View>(4).also { it.add(hosts[0]) }
+        fun close() {
+            if (run.size < 2) return
+            val u = Rect(groupRects[run[0]]!!)
+            for (h in run) u.union(groupRects[h]!!)
+            val g = Group(run, u)
+            for (h in run) groupOf[h] = g
+        }
+        for (k in 1 until hosts.size) {
+            val a = groupRects[run.last()]!!
+            val b = groupRects[hosts[k]]!!
+            val gap = b.left - a.right
+            val sameRow = abs(a.centerY() - b.centerY()) <= 2 * dp && abs(a.height() - b.height()) <= 4 * dp
+            if (sameRow && gap > -2 * dp && gap < GROUP_GAP_DP * dp) run.add(hosts[k])
+            else { close(); run = ArrayList<View>(4).also { it.add(hosts[k]) } }
+        }
+        close()
+    }
+
+    /** A pressed button of a group lights its own part of the capsule (the capsule does not swell). */
+    private fun drawGroupLights(m: GlassMirror, g: Group, c: Canvas, dp: Float, night: Boolean) {
+        val fx = g.union.left - m.margin
+        val fy = g.union.top - m.margin
+        for (h in g.members) {
+            val lp = liquids[h]?.takeIf { it.active } ?: continue
+            h.getLocationInWindow(loc)
+            val ox = (loc[0] - fx).toFloat()
+            val oy = (loc[1] - fy).toFloat()
+            groupLightRect.set(ox + dp, oy + dp, ox + h.width - dp, oy + h.height - dp)
+            groupLightRadii.fill(groupLightRect.height() / 2f)
+            drawLight(c, groupLightRect, groupLightRadii, lp.light, lp.touchX + ox, lp.touchY + oy, night)
+        }
+    }
+    private val groupLightRect = RectF()
+    private val groupLightRadii = FloatArray(8)
+
+    /** Every button of a group at its own place in the group's mirror. */
+    private fun drawGroupHosts(m: GlassMirror, g: Group, c: Canvas) {
+        val fx = g.union.left - m.margin
+        val fy = g.union.top - m.margin
+        for (h in g.members) {
+            h.getLocationInWindow(loc)
+            val save = c.save()
+            c.translate((loc[0] - fx - h.scrollX).toFloat(), (loc[1] - fy - h.scrollY).toFloat())
+            drawingHost = h
+            drawingRole = Role.BUTTON
+            try { h.draw(c) } finally { drawingHost = null; drawingRole = null; c.restoreToCount(save) }
+        }
     }
 
     /** The control itself, at its place in the mirror, clipped to its visible part. */
@@ -838,29 +1005,47 @@ class AppGlass : IXposedHookLoadPackage {
             c.layoutParams = lp
             overlaid[c] = band
         }
-        padScrollers(c as? ViewGroup ?: return, band, 0, 0)
+        val cg = c as? ViewGroup ?: return
+        padScrollers(cg, cg, band, 0, 0)
     }
 
-    /** Gives every vertical scroller that starts at the top of [g] (descendants at offset [y]) [band] px of room. */
-    private fun padScrollers(g: ViewGroup, band: Int, y: Int, depth: Int) {
+    /** [v]'s top inside [root] (layout positions: no transforms or scrolling), or null when [v] is not inside it. */
+    private fun topIn(v: View, root: View): Int? {
+        var y = 0
+        var cur: View = v
+        while (cur !== root) {
+            y += cur.top
+            cur = cur.parent as? View ?: return null
+        }
+        return y
+    }
+
+    /**
+     * Gives every vertical scroller that starts at the top of [g] (descendants at offset [y]) room at its top so its
+     * first row rests [band] px below the top of [root] (the container reaching up under the header): the band, plus
+     * however far the app or we raised the scroller above [root]'s top (Settings' `main_content` sits 133 px up).
+     */
+    private fun padScrollers(root: ViewGroup, g: ViewGroup, band: Int, y: Int, depth: Int) {
         if (depth > 7) return
         val pager = "ViewPager2" in namesOf(g.javaClass) || "ViewPager" in namesOf(g.javaClass)
         for (i in 0 until g.childCount) {
             val ch = g.getChildAt(i)
             if (ch.visibility == View.GONE) continue
-            // Raised earlier: its own offset is its room.
-            overlaid[ch]?.takeIf { raised.containsKey(ch) }?.let { off -> padScrollers(ch as ViewGroup, off, 0, depth + 1); continue }
+            // Raised earlier: its rows rest below the header, the band's room.
+            if (raised.containsKey(ch)) { padScrollers(root, ch as ViewGroup, band, 0, depth + 1); continue }
             val cy = y + ch.top
             if (cy > 2) {
                 // A list starting below something else inside the band (a search field): it reaches up to the page top,
-                // its rows rest where they were, and touches above them go to what it now covers.
+                // its rows rest below the header, and touches above them go to what it now covers.
                 if (!pager && cy <= band && ch is ViewGroup && ch.height > g.height / 3 && hasScrollerAtTop(ch, 0)) {
                     val lp = ch.layoutParams as? ViewGroup.MarginLayoutParams ?: continue
                     raised[ch] = lp.topMargin
                     lp.topMargin -= cy
                     ch.layoutParams = lp
                     overlaid[ch] = cy
-                    padScrollers(ch, cy, 0, depth + 1)
+                    // Its rows rest below the header (the field above it has moved to the bottom pill): the whole
+                    // band, not only its own offset (Settings' list rested under its title with just 22 px).
+                    padScrollers(root, ch, band, 0, depth + 1)
                 }
                 continue
             }
@@ -868,15 +1053,26 @@ class AppGlass : IXposedHookLoadPackage {
             val scroller = !pager && ch is ViewGroup && ch !is android.widget.HorizontalScrollView &&
                 names.any { it == "RecyclerView" || it == "AbsListView" || it == "ScrollView" || it == "NestedScrollView" }
             if (scroller) {
-                if (padded[ch] == null) {
-                    padded[ch] = ch.paddingTop
-                    ch.setPadding(ch.paddingLeft, ch.paddingTop + band, ch.paddingRight, ch.paddingBottom)
+                // Measured each check: the app may move the list after we padded it.
+                val room = (band - (topIn(ch, root) ?: 0)).coerceIn(0, band * 3)
+                val was = roomOf[ch]
+                if (padded[ch] == null || was == null || abs(room - was) > 2) {
+                    if (padded[ch] == null) padded[ch] = ch.paddingTop
+                    val grow = room - (was ?: 0)
+                    roomOf[ch] = room
+                    ch.setPadding(ch.paddingLeft, padded[ch]!! + room, ch.paddingRight, ch.paddingBottom)
                     (ch as ViewGroup).clipToPadding = false
                     // A RecyclerView keeps its first row where it was across a padding change: it scrolls back
-                    // down so rows rest below the new room (the list clamps it at its top).
-                    if ("RecyclerView" in names) ch.post { guard("app glass list room") { ch.scrollBy(0, -band) } }
+                    // down so rows rest below the new room (the list clamps it at its top). After the layout that
+                    // applies the padding: before it, the scroll is lost (Settings opened under its title).
+                    if (grow != 0 && "RecyclerView" in names) ch.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+                        override fun onGlobalLayout() {
+                            if (ch.viewTreeObserver.isAlive) ch.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                            guard("app glass list room") { ch.scrollBy(0, -grow) }
+                        }
+                    })
                 }
-            } else if (ch is ViewGroup) padScrollers(ch, band, cy, depth + 1)
+            } else if (ch is ViewGroup) padScrollers(root, ch, band, cy, depth + 1)
         }
     }
 
@@ -951,6 +1147,396 @@ class AppGlass : IXposedHookLoadPackage {
         }
     }
 
+    // ---- Bottom search (iOS 26) ----
+
+    /**
+     * A search field across the top of a window moves to the bottom (user request): the real view is re-parented into
+     * a frame at the bottom of the content, so it keeps its touches, focus and keyboard; the place it left closes up.
+     * Fields inside list rows stay (a list recycles its rows); a ViewPager2 page is fine.
+     */
+    private fun dockField(host: View, layer: GlassLayer) {
+        val root = layer.decor
+        val parent = host.parent as? ViewGroup ?: return
+        val content = layer.content as? android.widget.FrameLayout ?: return
+        if (host.width < root.width / 2 || sysProp("debug.nebula.nodock") == "1") return
+        host.getLocationInWindow(loc)
+        if (loc[1] > root.height * 0.3f) return
+        var p: View? = parent
+        while (p != null && p !== content) {
+            val n = namesOf(p.javaClass)
+            val pager = (p.parent as? View)?.let { pp -> namesOf(pp.javaClass).any { it == "ViewPager2" } } == true
+            if (!pager && n.any { it == "RecyclerView" || it == "AbsListView" }) return
+            p = p.parent as? View
+        }
+        if (!pendingDocks.add(host)) return
+        host.post {
+            pendingDocks.remove(host)
+            host.invalidate()
+            guard("app glass dock") {
+                if (docks[host] != null || host.parent !== parent || !host.isAttachedToWindow) return@guard
+                val dp = host.resources.displayMetrics.density
+                parent.getLocationInWindow(loc)
+                val px = loc[0]
+                val index = parent.indexOfChild(host)
+                val lp = host.layoutParams
+                val h = host.height
+                // Moving a view drops its focus: the field being typed into keeps it (and the keyboard).
+                val focused = host.findFocus()
+                parent.removeViewInLayout(host)
+                parent.requestLayout()
+                val frame = android.widget.FrameLayout(host.context).apply {
+                    clipChildren = false
+                    clipToPadding = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                }
+                frame.addView(host, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h, Gravity.CENTER_VERTICAL).apply {
+                    leftMargin = (DOCK_SIDE_DP * dp).toInt(); rightMargin = leftMargin
+                })
+                content.addView(frame, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+                val dk = Dock(parent, index, lp, frame, px, h, parent.height)
+                docks[host] = dk
+                storageRing(dk, content, h, dp)
+                // Every move of the frame (keyboard, bar) starts from where it was drawn and springs to its new place.
+                frame.addOnLayoutChangeListener { f, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                    guard("app glass dock move") {
+                        if (GlassMotion.reduced() || dk.imeAnim || f.visibility != View.VISIBLE) return@guard
+                        // The keyboard's own animation already carried it there.
+                        if (android.os.SystemClock.uptimeMillis() - dk.imeEndAt < 300) return@guard
+                        var from = oldTop
+                        if (oldBottom == 0) {
+                            // A new search field (Messages' search mode) rises from where the window's last pill rested.
+                            val last = lastDockCy[f.rootView] ?: return@guard
+                            if (!dk.imeOpen) return@guard
+                            f.getLocationInWindow(loc)
+                            from = top + (last - (loc[1] - f.translationY + (bottom - top) / 2f)).toInt()
+                            dk.sx.snap(0.9f); dk.sy.snap(1.14f); dk.sx.target = 1f; dk.sy.target = 1f
+                        }
+                        if (from == top) return@guard
+                        dk.y.snap(dk.y.value + (from - top))
+                        dk.y.target = 0f
+                        f.translationY = dk.y.value
+                        dk.springs.kick()
+                    }
+                }
+                frame.setWindowInsetsAnimationCallback(imeRide(dk))
+                // Its buttons (AI, camera, settings) keep clear of the pill's round ends.
+                dk.padL = host.paddingLeft; dk.padR = host.paddingRight
+                val inset = (DOCK_INSET_DP * dp).toInt()
+                host.setPadding(dk.padL + inset, host.paddingTop, dk.padR + inset, host.paddingBottom)
+                focused?.requestFocus()
+                // Its children keep what they last recorded in the page (the field's grey plate, drawn before the
+                // mirror took over): re-record them all inside the mirror, where those plates give way to the glass.
+                invalidateTree(host)
+                // The list that had been raised under the field goes back; it is laid out again without the field.
+                unraise(parent)
+                placeDock(host, layer)
+            }
+        }
+    }
+
+    /**
+     * Where a docked field sits: beside a round button in the bottom-right corner, centred on it (Messages' +), else
+     * above a bottom tab bar or the navigation bar; above the keyboard while it is open. It follows its page sideways
+     * and shows only while that page is on screen.
+     */
+    private fun placeDock(host: View, layer: GlassLayer) {
+        val d = docks[host] ?: return
+        if (!d.parent.isAttachedToWindow) { undock(host); return }
+        val root = layer.decor
+        val dp = host.resources.displayMetrics.density
+        // Its old place may be empty now (zero height): only whether it shows counts; a page sliding away takes the
+        // field with it through translationX below.
+        val vis = if (d.parent.isShown) View.VISIBLE else View.INVISIBLE
+        // A wrap-content parent can grow once the field has left (Settings' search box filled the screen and pushed
+        // the list out): it is held at what is left of it, nothing when only small bits remain (a mic).
+        if (d.parentLpH == null && d.parent.height > d.parentH0 + 2) {
+            val plp = d.parent.layoutParams
+            if (plp != null) {
+                var keep = false
+                for (i in 0 until d.parent.childCount) d.parent.getChildAt(i).let { if (it.visibility == View.VISIBLE && it.width > root.width / 4) keep = true }
+                d.parentLpH = plp.height
+                plp.height = if (keep) max(0, d.parentH0 - d.h0) else 0
+                d.parent.layoutParams = plp
+            }
+        }
+        if (d.frame.visibility != vis) d.frame.visibility = vis
+        d.parent.getLocationInWindow(loc)
+        val tx = (loc[0] - d.parentX).toFloat()
+        if (d.frame.translationX != tx) d.frame.translationX = tx
+        var h = d.h0
+        val insets = root.rootWindowInsets
+        val ime = insets?.getInsets(android.view.WindowInsets.Type.ime())?.bottom ?: 0
+        val nav = insets?.getInsets(android.view.WindowInsets.Type.navigationBars())?.bottom ?: 0
+        layer.content.getLocationInWindow(loc)
+        val contentBottom = loc[1] + layer.content.height
+        // Window y of the field's centre.
+        var cy: Float
+        var right = (DOCK_SIDE_DP * dp).toInt()
+        d.accessory?.let { a ->
+            // Our round button sits at the pill's right end, as tall as the pill; the pill stops a gap before it.
+            val alp = a.layoutParams as? android.widget.FrameLayout.LayoutParams
+            if (alp != null && (alp.width != h || alp.height != h)) { alp.width = h; alp.height = h; a.layoutParams = alp }
+            right += h + (DOCK_GAP_DP * dp).toInt()
+        }
+        if ((ime > nav) != d.imeOpen) {
+            d.imeOpen = ime > nav
+            // iOS: the pill stretches as it rises with the keyboard (and squashes as it settles back down).
+            if (!GlassMotion.reduced() && d.frame.visibility == View.VISIBLE) {
+                if (d.imeOpen) { d.sx.snap(0.9f); d.sy.snap(1.14f) } else { d.sx.snap(1.04f); d.sy.snap(0.92f) }
+                d.sx.target = 1f; d.sy.target = 1f
+                d.springs.kick()
+            }
+        }
+        if (ime > nav) {
+            cy = root.height - ime - DOCK_GAP_DP * dp - h / 2f
+        } else {
+            var floor = (root.height - nav - DOCK_GAP_DP * dp).toFloat()
+            barLifts[root]?.let { b -> floor = min(floor, b[0] - b[1] + (root.height - b[0]).let { bh -> (bh - BAR_HEIGHT_DP * dp) / 2f } - DOCK_GAP_DP * dp) }
+            // Fixed content in the pill's way (not in a list: Files' storage line above its tab bar): rest above it.
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - d.obstacleAt > UNDER_CHECK_MS) {
+                d.obstacleAt = now
+                host.getLocationInWindow(loc)
+                d.obstacle = dockObstacle(layer.content, d.frame, loc[0], root.width - (DOCK_SIDE_DP * dp).toInt(),
+                    floor - h - DOCK_GAP_DP * dp, floor + DOCK_GAP_DP * dp, 0)
+            }
+            if (d.obstacle != Float.MAX_VALUE) floor = min(floor, d.obstacle - DOCK_GAP_DP * dp)
+            cy = floor - h / 2f
+            findFab(layer.content as ViewGroup, root, d.frame)?.let { f ->
+                f.getLocationInWindow(loc)
+                val disc = discOf(f)
+                val fl = loc[0] + (disc?.left ?: 0)
+                val ft = loc[1] + (disc?.top ?: 0)
+                val fh = disc?.height ?: f.height
+                val fc = ft + fh / 2f
+                // As tall as the button beside it (iOS pairs a search pill with a round button of its height).
+                if (fh in h..(h * 3 / 2)) h = fh
+                // Where the button rests without our lift.
+                val base = fc - (lifted[f] ?: 0f)
+                if (base + fh / 2f <= floor + DOCK_GAP_DP * dp) {
+                    cy = base
+                    if (lifted[f] != null) { unlift(f); d.fab = null }
+                } else {
+                    // The button sits down by a lifted tab bar: field above the bar, button moved up beside it.
+                    cy = floor - h / 2f
+                    if (liftTo(f, base - cy)) d.fab = java.lang.ref.WeakReference(f)
+                }
+                right = root.width - fl + (DOCK_GAP_DP * dp).toInt()
+            }
+        }
+        d.gap = DOCK_GAP_DP * dp
+        if (ime <= nav) { d.closedCy = cy; lastDockCy[root] = cy }
+        val bottom = (contentBottom - (cy + h / 2f)).toInt().coerceAtLeast(0)
+        val flp = d.frame.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        val hlp = host.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        if (flp.bottomMargin != bottom || hlp.rightMargin != right || hlp.height != h) {
+            flp.bottomMargin = bottom
+            hlp.rightMargin = right
+            hlp.height = h
+            d.frame.layoutParams = flp
+            host.layoutParams = hlp
+        }
+    }
+
+    private val obstacleRect = Rect()
+
+    /**
+     * Files: its storage line (`storage_detail_layout`: used / total and "details", right above the tab bar, where the
+     * docked pill goes) becomes a round glass ring button beside the pill; the line is hidden while docked.
+     */
+    private fun storageRing(d: Dock, content: ViewGroup, h: Int, dp: Float) {
+        val ctx = content.context
+        if (ctx.packageName != FILES_PKG) return
+        fun find(name: String): View? = ctx.resources.getIdentifier(name, "id", ctx.packageName).takeIf { it != 0 }?.let { content.findViewById(it) }
+        val strip = find("storage_detail_layout") ?: return
+        val bar = find("storage_progress_bar") as? android.widget.ProgressBar ?: return
+        // What the "details" text does when tapped: it, or the nearest clickable view above it in the line.
+        var target: View? = find("storage_analysis")
+        while (target != null && target !== strip && !target.isClickable) target = target.parent as? View
+        val click = target?.takeIf { it.isClickable } ?: strip
+        val ring = StorageRing(ctx, bar, click, find("storage_info") as? android.widget.TextView)
+        d.frame.addView(ring, android.widget.FrameLayout.LayoutParams(h, h, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+            rightMargin = (DOCK_SIDE_DP * dp).toInt()
+        })
+        strip.visibility = View.GONE
+        d.replaced = strip
+        d.accessory = ring
+        track(ring, Role.BUTTON)
+        Log.i(TAG, "app glass: storage ring beside the search pill (click ${idOf(click)})")
+    }
+
+    /**
+     * The highest top (window px) of fixed content (text, progress, images; not in a scrolling list, not glass, not the
+     * docked pill [frame]) shown across [x0]..[x1] between [y0] and [y1]; MAX_VALUE when none.
+     */
+    private fun dockObstacle(v: View, frame: View, x0: Int, x1: Int, y0: Float, y1: Float, depth: Int): Float {
+        if (depth > 16 || v.visibility != View.VISIBLE || v.alpha <= 0.01f || v === frame || v is GlassLayer || v is GlassMirror) return Float.MAX_VALUE
+        if (targets[v] != null) return Float.MAX_VALUE
+        if (v is ViewGroup) {
+            if (namesOf(v.javaClass).any { it == "RecyclerView" || it == "AbsListView" || it == "ScrollView" || it == "NestedScrollView" }) return Float.MAX_VALUE
+            var best = Float.MAX_VALUE
+            for (i in 0 until v.childCount) best = min(best, dockObstacle(v.getChildAt(i), frame, x0, x1, y0, y1, depth + 1))
+            return best
+        }
+        val content = when (v) {
+            is android.widget.TextView -> !v.text.isNullOrEmpty()
+            is android.widget.ProgressBar -> true
+            is android.widget.ImageView -> v.drawable != null
+            else -> false
+        }
+        if (!content || v.width <= 0 || v.height <= 0 || !v.getGlobalVisibleRect(obstacleRect)) return Float.MAX_VALUE
+        val r = obstacleRect
+        if (r.right <= x0 || r.left >= x1 || r.bottom <= y0 || r.top >= y1) return Float.MAX_VALUE
+        return r.top.toFloat()
+    }
+
+    /**
+     * The keyboard reports its final height before it slides in: the pill follows the keyboard's own animation
+     * instead, frame by frame, from where it rests with the keyboard closed (iOS: the field rides on the keyboard).
+     */
+    private fun imeRide(d: Dock) = object : android.view.WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+        private val ime = android.view.WindowInsets.Type.ime()
+        override fun onPrepare(a: android.view.WindowInsetsAnimation) {
+            if (a.typeMask and ime != 0) { d.imeAnim = true; d.y.snap(0f) }
+        }
+        override fun onProgress(insets: android.view.WindowInsets, running: MutableList<android.view.WindowInsetsAnimation>): android.view.WindowInsets {
+            guard("app glass ime ride") {
+                if (!d.imeAnim || running.none { it.typeMask and ime != 0 }) return@guard
+                val f = d.frame
+                val root = f.rootView
+                val host = f.getChildAt(0) ?: return@guard
+                if (d.closedCy.isNaN() || f.visibility != View.VISIBLE) return@guard
+                val now = insets.getInsets(ime).bottom
+                val want = min(d.closedCy, root.height - now - d.gap - host.height / 2f)
+                f.getLocationInWindow(loc)
+                val laidCy = loc[1] - f.translationY + f.height / 2f
+                f.translationY = want - laidCy
+            }
+            return insets
+        }
+        override fun onEnd(a: android.view.WindowInsetsAnimation) {
+            if (a.typeMask and ime == 0) return
+            d.imeAnim = false
+            d.imeEndAt = android.os.SystemClock.uptimeMillis()
+            d.frame.translationY = 0f
+        }
+    }
+
+    /** A round button in the window's bottom-right corner (a floating +), or null. */
+    private fun findFab(g: ViewGroup, root: View, skip: View): View? {
+        val dp = root.resources.displayMetrics.density
+        var best: View? = null
+        fun walk(v: View, depth: Int) {
+            if (v === skip || v.visibility != View.VISIBLE || v.alpha < 0.1f || depth > 14) return
+            // Not inside lists: their rows hold square buttons too (swipe menus parked off screen).
+            if (v !== g && namesOf(v.javaClass).any { it == "RecyclerView" || it == "AbsListView" || it == "ScrollView" }) return
+            if (v !== g && v.width in (36 * dp).toInt()..(96 * dp).toInt() && abs(v.width - v.height) < 16 * dp &&
+                (v.isClickable || v.background is GradientDrawable) && targets[v]?.role != Role.BAR && barOf(v) == null) {
+                v.getLocationInWindow(loc)
+                if (loc[0] >= 0 && loc[0] + v.width <= root.width && loc[0] + v.width >= root.width - 40 * dp &&
+                    loc[1] + v.height >= root.height * 0.7f && loc[1] + v.height <= root.height && v.isShown) {
+                    if (best == null || v.width > best!!.width) best = v
+                    return
+                }
+            }
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i), depth + 1)
+        }
+        walk(g, 0)
+        return best
+    }
+
+    /** Puts a docked field back where it came from. */
+    private fun undock(host: View) {
+        val d = docks.remove(host) ?: return
+        d.replaced?.visibility = View.VISIBLE
+        d.accessory?.let { targets.remove(it) }
+        d.fab?.get()?.let { unlift(it) }
+        d.parentLpH?.let { lh -> d.parent.layoutParams?.let { it.height = lh; d.parent.layoutParams = it } }
+        (host.parent as? ViewGroup)?.removeView(host)
+        host.setPadding(d.padL, host.paddingTop, d.padR, host.paddingBottom)
+        (d.frame.parent as? ViewGroup)?.removeView(d.frame)
+        guard("app glass undock") { d.parent.addView(host, d.index.coerceIn(0, d.parent.childCount), d.lp) }
+    }
+
+    /** Lists raised inside [parent] (under a field that has since moved away) go back to their own place. */
+    private fun unraise(parent: ViewGroup) {
+        val r = raised.entries.iterator()
+        while (r.hasNext()) {
+            val (v, m) = r.next()
+            if (v.parent !== parent) continue
+            (v.layoutParams as? ViewGroup.MarginLayoutParams)?.let { it.topMargin = m; v.layoutParams = it }
+            overlaid.remove(v)
+            val it = padded.entries.iterator()
+            while (it.hasNext()) {
+                val (pv, top) = it.next()
+                if (pv !== v && !hasAncestorView(pv, v)) continue
+                pv.setPadding(pv.paddingLeft, top, pv.paddingRight, pv.paddingBottom)
+                roomOf.remove(pv)
+                it.remove()
+            }
+            r.remove()
+        }
+    }
+
+    /**
+     * Lists reaching the window's bottom whose bottom padding (room for a bar or the navigation bar) clipped their rows
+     * into a solid strip: the rows run on under the bottom glass ([clipToPadding] off; the padding stays, so the last
+     * row still rests above the bar).
+     */
+    private fun openBottoms(v: View, rootH: Int, depth: Int) {
+        if (v !is ViewGroup || v.visibility != View.VISIBLE || depth > 14) return
+        val names = namesOf(v.javaClass)
+        if (names.any { it == "RecyclerView" || it == "AbsListView" || it == "ScrollView" || it == "NestedScrollView" } &&
+            v !is android.widget.HorizontalScrollView && unclipped[v] == null && stretched[v] == null) {
+            v.getLocationInWindow(loc)
+            val bottom = loc[1] + v.height
+            val parent = v.parent as? ViewGroup
+            val gap = rootH - bottom
+            if (gap <= 2) {
+                if (v.clipToPadding && v.paddingBottom > 0) {
+                    unclipped[v] = true
+                    v.clipToPadding = false
+                    v.invalidate()
+                }
+            } else if (gap <= rootH / 4 && parent != null && v.height > rootH / 3) {
+                // Ends short of the bottom inside a parent that reaches it (Gallery's photos stop above the bar's
+                // slot): it grows down to the edge and keeps the same room at its bottom for its last row.
+                parent.getLocationInWindow(loc)
+                val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
+                if (loc[1] + parent.height >= rootH - 2 && lp != null) {
+                    stretched[v] = intArrayOf(lp.bottomMargin, v.paddingBottom, if (parent.clipToPadding) 1 else 0, if (v.clipToPadding) 1 else 0, lp.height)
+                    // A height set in px (Gallery sets it in code) grows; a matched one follows the margin.
+                    if (lp.height > 0) lp.height += gap else lp.bottomMargin -= gap
+                    v.layoutParams = lp
+                    v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, v.paddingBottom + gap)
+                    v.clipToPadding = false
+                    parent.clipToPadding = false
+                }
+            }
+        }
+        for (i in 0 until v.childCount) openBottoms(v.getChildAt(i), rootH, depth + 1)
+    }
+
+    private fun restoreBottoms(content: View) {
+        val it = unclipped.keys.iterator()
+        while (it.hasNext()) {
+            val v = it.next()
+            if (v.rootView !== content.rootView) continue
+            (v as? ViewGroup)?.clipToPadding = true
+            it.remove()
+        }
+        val st = stretched.entries.iterator()
+        while (st.hasNext()) {
+            val (v, o) = st.next()
+            if (v.rootView !== content.rootView) continue
+            (v.layoutParams as? ViewGroup.MarginLayoutParams)?.let { it.bottomMargin = o[0]; it.height = o[4]; v.layoutParams = it }
+            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, o[1])
+            (v.parent as? ViewGroup)?.clipToPadding = o[2] == 1
+            (v as? ViewGroup)?.clipToPadding = o[3] == 1
+            st.remove()
+        }
+    }
+
     /**
      * A tab bar docked on the screen's bottom edge floats [BAR_GAP_DP] above it like iOS 26's (user request): the
      * bar view itself moves up (its touches follow), only while nothing else is animating its translation.
@@ -973,7 +1559,8 @@ class AppGlass : IXposedHookLoadPackage {
             if (abs(loc[1] - p.translationY + p.height - root.height) > 2 * dp) break
             v = p
         }
-        if (liftTo(v, by)) { barLifts[layer.decor] = floatArrayOf(top, by); liftedBy[bar] = v }
+        // [2]: how far the drawn capsule reaches above the bar's own top.
+        if (liftTo(v, by)) { barLifts[layer.decor] = floatArrayOf(top, by, max(0f, (BAR_HEIGHT_DP * dp - h) / 2f)); liftedBy[bar] = v }
     }
 
     /** A sheet docked on the bar (the dial pad) moves up with it, so the bar does not cover its bottom. */
@@ -983,7 +1570,8 @@ class AppGlass : IXposedHookLoadPackage {
         panel.getLocationInWindow(loc)
         val bottom = loc[1] - panel.translationY + panel.height
         if (abs(bottom - b[0]) > 16 * dp) { unlift(panel); return }
-        liftTo(panel, b[1])
+        // Its sheet (drawn PANEL_BOTTOM_DP above its bottom) rests a pill's gap above the bar's capsule.
+        liftTo(panel, b[1] + b.getOrElse(2) { 0f } + max(0f, (DOCK_GAP_DP - PANEL_BOTTOM_DP) * dp))
     }
 
     /** Sets translationY to -[by] unless someone else (an app animation) owns it now; true when it is ours. */
@@ -1035,6 +1623,7 @@ class AppGlass : IXposedHookLoadPackage {
                 if (!hasAncestorView(v, c)) continue
                 v.setPadding(v.paddingLeft, top, v.paddingRight, v.paddingBottom)
                 (v as? ViewGroup)?.clipToPadding = true
+                roomOf.remove(v)
                 it.remove()
             }
         }
@@ -1165,7 +1754,7 @@ class AppGlass : IXposedHookLoadPackage {
     private fun liquidOf(host: View, t: Target): GlassMotion.LiquidTabs {
         val lt = t.liquid ?: GlassMotion.LiquidTabs { host.invalidate() }.also { t.liquid = it }
         lt.count = t.tabs.size
-        val sel = t.tabs.indexOfFirst { it.isSelected || it.isActivated }
+        val sel = t.tabs.indexOfFirst { tabOn(it) }
         if (sel < 0) return lt
         if (!lt.placed) { lt.place(sel); t.lastSel = sel; return lt }
         val settled = android.os.SystemClock.uptimeMillis() - t.upAt > TAP_SETTLE_MS
@@ -1216,6 +1805,7 @@ class AppGlass : IXposedHookLoadPackage {
         }
         path.reset()
         path.addRoundRect(bubble, bubbleRadii, Path.Direction.CW)
+        var dropLensDrawn = false
         if (p > 0.01f) {
             val a = (255 * p).toInt()
             val layerSave = c.saveLayerAlpha(bubble.left - 12 * dp, bubble.top - 12 * dp, bubble.right + 12 * dp, bubble.bottom + 12 * dp, a)
@@ -1223,35 +1813,104 @@ class AppGlass : IXposedHookLoadPackage {
             if (m.bubbleLens == null || m.lensNight != night) m.bubbleLens = Looks.base(Surface.SYSTEM_APPS, m.context, night)
             val lens = m.bubbleLens!!
             Looks.style(lens, Surface.SYSTEM_APPS, dp, r, night, st = st)
-            // Clear glass: little frost, strong edge refraction.
+            // Clear glass: no blur, little frost, strong edge refraction and a visible colour fringe (both still
+            // scaled by the look's Refraction / Dispersion) on the bar and tabs it lifts over.
+            lens.blurRadiusOverride = 0f
             lens.frostScale = 0.2f
             lens.glassTint = if (night) 0x14000000 else 0x1EFFFFFF
             lens.refractionHeight *= 1.6f
+            lens.dispersion = (lens.dispersion * DROP_DISPERSION).coerceAtMost(0.85f)
             lens.cornerRadii4 = bubbleR4
             val layer = m.parent as? GlassLayer
-            val drawn = layer != null && c.isHardwareAccelerated &&
-                try { lens.draw(c, m, layer.backdrop, bubble) } catch (_: Throwable) { false }
+            val drawn = layer != null && c.isHardwareAccelerated && try {
+                layer.backdrop.let { w ->
+                    val bd = m.bubbleBackdrop ?: PaintedBackdrop(m.context) { cv -> paintDropBackdrop(cv) }.also { m.bubbleBackdrop = it }
+                    bd.layoutTo(w.width, w.height)
+                    dropNow.set(layer, m, host, t, night, p, dp)
+                    try { lens.draw(c, m, bd, bubble) } finally { dropNow.clear() }
+                }
+            } catch (e: Throwable) { Log.w(TAG, "app glass drop lens", e); false }
+            dropLensDrawn = drawn
             if (!drawn) skin.draw(c, bubble, bubbleRadii, if (night) 0x30000000 else 0x50FFFFFF, 1.2f, dp, st)
             c.restoreToCount(layerSave)
         }
-        // The tabs under the droplet, in the accent colour and magnified as it lifts.
-        val clip = c.save()
-        c.clipPath(path)
+        // The tabs under the droplet, in the accent colour and magnified as it lifts. Once the lens draws they are
+        // part of what it refracts (bent and fringed at its rim), so this flat copy fades out as it lifts.
+        val flat = if (dropLensDrawn) 1f - p else 1f
+        if (flat > 0.01f) {
+            val clip = c.save()
+            c.clipPath(path)
+            drawAccentTabs(c, m, host, t, night, p, (255 * flat).toInt())
+            c.restoreToCount(clip)
+        }
+        if (p > 0.01f) skin.draw(c, bubble, bubbleRadii, 0, Looks.specular(Surface.SYSTEM_APPS) * st.glow * 1.5f * p, dp, st)
+    }
+
+    /** The tabs under the droplet in the accent colour, magnified by the lift [p], at [alpha] (mirror canvas). */
+    private fun drawAccentTabs(c: Canvas, m: GlassMirror, host: View, t: Target, night: Boolean, p: Float, alpha: Int) {
         tintPaint.colorFilter = android.graphics.PorterDuffColorFilter(tabAccent(t, night), android.graphics.PorterDuff.Mode.SRC_IN)
-        c.saveLayer(bubble, tintPaint)
+        tintPaint.alpha = alpha
+        val save = c.saveLayer(bubble, tintPaint)
         c.translate(m.ox, m.oy)
         for (i in t.tabs.indices) {
             val sc = slotCentre(t, i) + m.ox
             if (sc + t.slotW < bubble.left || sc - t.slotW > bubble.right) continue
             drawTab(host, t, c, i, 1f + 0.2f * p)
         }
-        c.restoreToCount(clip)
-        if (p > 0.01f) skin.draw(c, bubble, bubbleRadii, 0, Looks.specular(Surface.SYSTEM_APPS) * st.glow * 1.5f * p, dp, st)
+        c.restoreToCount(save)
+        tintPaint.alpha = 255
+    }
+
+    /** The droplet being drawn, for [paintDropBackdrop] (set only while its lens records). */
+    private class Drop {
+        var layer: GlassLayer? = null
+        var m: GlassMirror? = null
+        var host: View? = null
+        var t: Target? = null
+        var night = false
+        var p = 0f
+        var dp = 1f
+        fun set(layer: GlassLayer, m: GlassMirror, host: View, t: Target, night: Boolean, p: Float, dp: Float) {
+            this.layer = layer; this.m = m; this.host = host; this.t = t; this.night = night; this.p = p; this.dp = dp
+        }
+        fun clear() { layer = null; m = null; host = null; t = null }
+    }
+    private val dropNow = Drop()
+    private val dropLoc = IntArray(2)
+    private val dropRect = RectF()
+    private val dropFill = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /**
+     * What the lifted droplet refracts (screen px): the window, then the bar as it looks (its body, nearly opaque, and
+     * its tabs), with the accent-coloured magnified tabs under the droplet. No lens in here: the bar's own lens is
+     * the same glass view and would not record inside this one.
+     */
+    private fun paintDropBackdrop(c: Canvas) {
+        val layer = dropNow.layer ?: return
+        val m = dropNow.m ?: return
+        val host = dropNow.host ?: return
+        val t = dropNow.t ?: return
+        layer.backdrop.draw(c)
+        m.getLocationOnScreen(dropLoc)
+        val save = c.save()
+        c.translate(dropLoc[0].toFloat(), dropLoc[1].toFloat())
+        dropRect.set(t.rect); dropRect.offset(m.ox, m.oy)
+        val body = barBody(Looks.body(Surface.SYSTEM_APPS, GlassSettings[Surface.SYSTEM_APPS, dropNow.night], dropNow.night), dropNow.night)
+        dropFill.color = (body and 0xFFFFFF) or (DROP_BAR_ALPHA shl 24)
+        c.drawRoundRect(dropRect, t.radii[0], t.radii[0], dropFill)
+        c.translate(m.ox, m.oy)
+        for (i in t.tabs.indices) drawTab(host, t, c, i, 1f)
+        c.translate(-m.ox, -m.oy)
+        c.save()
+        c.clipPath(path)
+        c.drawRoundRect(dropRect, t.radii[0], t.radii[0], dropFill)
+        drawAccentTabs(c, m, host, t, dropNow.night, dropNow.p, 255)
+        c.restoreToCount(save)
     }
 
     /** The selected tab's own colour (its label's) when saturated, else the theme accent. */
     private fun tabAccent(t: Target, night: Boolean): Int {
-        val sel = t.tabs.firstOrNull { it.isSelected || it.isActivated }
+        val sel = t.tabs.firstOrNull { tabOn(it) }
         val text = sel?.let { firstText(it, 0) }?.currentTextColor
         if (text != null) {
             val hsv = FloatArray(3).also { Color.colorToHSV(text, it) }
@@ -1376,6 +2035,17 @@ class AppGlass : IXposedHookLoadPackage {
         return null
     }
 
+    /** The mirrored search field [v] is part of (a few levels up), or null. */
+    private fun fieldOf(v: View): View? {
+        var p = v.parent as? View
+        repeat(6) {
+            val pv = p ?: return null
+            if (targets[pv]?.role == Role.FIELD && mirrors[pv]?.active == true) return pv
+            p = pv.parent as? View
+        }
+        return null
+    }
+
     private fun barOf(v: View): View? {
         var p = v.parent
         repeat(6) { val pv = p as? View ?: return null; if (targets[pv]?.role == Role.BAR) return pv; p = pv.parent }
@@ -1421,7 +2091,8 @@ class AppGlass : IXposedHookLoadPackage {
                     return true
                 }
                 if (w / h < 1.35f && h / w < 1.35f) {
-                    val d = min(w, h) - 2 * dp
+                    // A calculator key draws its disc at about 80 % of its cell.
+                    val d = if (calcKey(v)) min(w, h) * 0.8f else min(w, h) - 2 * dp
                     t.rect.set((w - d) / 2f, (h - d) / 2f, (w + d) / 2f, (h + d) / 2f)
                 } else t.rect.set(dp, dp, w - dp, h - dp)
                 r = min(t.rect.width(), t.rect.height()) / 2f
@@ -1470,7 +2141,8 @@ class AppGlass : IXposedHookLoadPackage {
         val body = Looks.body(Surface.SYSTEM_APPS, st, night)
         val spec = Looks.specular(Surface.SYSTEM_APPS) * st.glow
         when (t.role) {
-            Role.MENU, Role.SHEET -> {
+            Role.MENU, Role.SHEET -> if (!drawPanelLens(v, t, c, st, night, dp)) {
+                // No owner window to refract (or no lens on this device): frosted skin over the window blur.
                 drawWindowBlur(v, t, c, st)
                 skin.draw(c, t.rect, t.radii, body, spec, dp, st)
             }
@@ -1487,6 +2159,16 @@ class AppGlass : IXposedHookLoadPackage {
     }
 
     /** Dial keys sit on the app's plain page: a little more body than floating glass so they read as keys. */
+    /** A tab is the selected one when it, or (Clock) its icon or label, is marked selected / activated. */
+    private fun tabOn(v: View): Boolean {
+        if (v.isSelected || v.isActivated) return true
+        val g = v as? ViewGroup ?: return false
+        for (i in 0 until g.childCount) g.getChildAt(i).let { if (it.visibility == View.VISIBLE && (it.isSelected || it.isActivated)) return true }
+        return false
+    }
+
+    private fun calcKey(v: View) = v !is ViewGroup && (v.parent as? View)?.let { idOf(it) } in CALC_PAD_IDS
+
     private fun keyBody(body: Int, night: Boolean): Int {
         val a = (Color.alpha(body) * 0.75f).toInt().coerceIn(0, 255)
         return if (night) Color.argb(a, 58, 58, 62) else Color.argb(a, 250, 250, 252)
@@ -1520,7 +2202,7 @@ class AppGlass : IXposedHookLoadPackage {
         var sel: View? = null
         for (i in 0 until row.childCount) {
             val ch = row.getChildAt(i)
-            if (ch.isShown && (ch.isSelected || ch.isActivated)) { sel = ch; break }
+            if (ch.isShown && tabOn(ch)) { sel = ch; break }
         }
         sel ?: return
         // The selected tab's box in the bar's coordinates.
@@ -1549,6 +2231,22 @@ class AppGlass : IXposedHookLoadPackage {
      * The bar's row of tab views: the nearest descendant with several children one of which is selected (a bar can
      * also hold other things beside its tabs, e.g. Nubia's effect view), else the first with several children.
      */
+    /**
+     * [p] when [g] is one of its equal-width visible children: the selection was found inside a tab (Clock marks a
+     * tab's icon and label selected, not the tab), so the row is one level up.
+     */
+    private fun evenRow(p: ViewGroup?, g: View): ViewGroup? {
+        p ?: return null
+        var n = 0
+        for (i in 0 until p.childCount) {
+            val ch = p.getChildAt(i)
+            if (ch.visibility != View.VISIBLE) continue
+            if (abs(ch.width - g.width) > 4) return null
+            n++
+        }
+        return if (n >= 2) p else null
+    }
+
     private fun tabRow(bar: View): ViewGroup? {
         var level = listOf(bar)
         var first: ViewGroup? = null
@@ -1558,7 +2256,7 @@ class AppGlass : IXposedHookLoadPackage {
                 val g = v as? ViewGroup ?: continue
                 if (g.childCount >= 2) {
                     if (first == null) first = g
-                    for (i in 0 until g.childCount) if (g.getChildAt(i).isSelected) return g
+                    for (i in 0 until g.childCount) if (g.getChildAt(i).isSelected) return evenRow(g.parent as? ViewGroup, g) ?: g
                 }
                 for (i in 0 until g.childCount) next.add(g.getChildAt(i))
             }
@@ -1581,6 +2279,59 @@ class AppGlass : IXposedHookLoadPackage {
      * compositor can blur. [Target.blur] is the framework's own blur region drawable for this window (what
      * SystemUI uses), clipped to the panel's rounded shape. Unavailable: the skin alone (more body).
      */
+    /**
+     * A menu / dialog panel as refractive glass like the mirrored controls (the look's Refraction, Dispersion, Blur...):
+     * a lens over its owner activity window, recorded through [Target.backdrop]. False when there is no owner window
+     * or the lens cannot draw; the caller then draws the frosted skin.
+     */
+    private fun drawPanelLens(v: View, t: Target, c: Canvas, st: GlassStyle, night: Boolean, dp: Float): Boolean {
+        if (!c.isHardwareAccelerated) return false
+        val owner = t.owner?.get()?.takeIf { it.isAttachedToWindow && it.width > 0 } ?: return false
+        // Never the panel's own window: the lens would record itself.
+        if (owner === v.rootView) return false
+        val bd = t.backdrop ?: run {
+            val content = owner.findViewById<View>(android.R.id.content) ?: return false
+            WindowBackdrop(owner.context, owner, content).also { t.backdrop = it }
+        }
+        bd.veil = t.veil
+        bd.layoutTo(owner.width + owner.left, owner.height + owner.top)
+        if (t.lens == null || t.lensNight != night) { t.lens = Looks.base(Surface.SYSTEM_APPS, v.context, night); t.lensNight = night }
+        val lens = t.lens!!
+        Looks.style(lens, Surface.SYSTEM_APPS, dp, t.r4[0], night, st = st)
+        lens.cornerRadii4 = t.r4
+        if (sysProp("debug.nebula.panellens") == "1") {
+            val a = IntArray(2); v.getLocationOnScreen(a); val w = IntArray(2); v.getLocationInWindow(w)
+            val o = IntArray(2); owner.getLocationOnScreen(o)
+            Log.i(TAG, "panel lens ${t.role} screen=${a.toList()} inWin=${w.toList()} owner=${o.toList()} ${owner.width}x${owner.height} " +
+                "v=${v.left},${v.top} ${v.width}x${v.height} tx=${v.translationX} sx=${v.scaleX} rect=${t.rect} root=${v.rootView.javaClass.simpleName}@${v.rootView.left},${v.rootView.top} bd=${bd.width}x${bd.height}")
+        }
+        // Where the panel sits once laid out, not where the open / close morph has scaled and moved it: the lens
+        // records once and then scales with the panel, so it must be recorded for its resting place.
+        restingScreen(v, panelAt)
+        return try { lens.draw(c, v, bd, t.rect, panelAt) } catch (e: Throwable) { Log.w(TAG, "app glass panel lens", e); false }
+    }
+
+    private val panelAt = IntArray(2)
+
+    /** [v]'s screen position from layout alone (no view transforms on the way up), into [out]. */
+    private fun restingScreen(v: View, out: IntArray) {
+        var x = 0
+        var y = 0
+        var cur: View = v
+        while (true) {
+            x += cur.left
+            y += cur.top
+            val parent = cur.parent as? View ?: break
+            x -= parent.scrollX
+            y -= parent.scrollY
+            cur = parent
+        }
+        // The window's own place on screen (the root is at 0,0 in it and untransformed).
+        cur.getLocationOnScreen(out)
+        out[0] += x - cur.left
+        out[1] += y - cur.top
+    }
+
     private fun drawWindowBlur(v: View, t: Target, c: Canvas, st: GlassStyle) {
         if (!c.isHardwareAccelerated) return
         if (!t.blurTried) {
@@ -1613,7 +2364,9 @@ class AppGlass : IXposedHookLoadPackage {
                 val pw = p.thisObject as PopupWindow
                 pw.animationStyle = 0
                 pw.enterTransition = null
-                pw.exitTransition = null
+                // Closing flows back into the button (a fresh transition each time: the popup adds its targets to it).
+                val dp = (p.args[0] as? View)?.resources?.displayMetrics?.density ?: 3f
+                pw.exitTransition = GlassMotion.morphOut(MORPH_BLUR_DP * dp) { morphAnchors[it] }
             }
         }
         XposedHelpers.findAndHookMethod(PopupWindow::class.java, "showAsDropDown", View::class.java,
@@ -1626,15 +2379,29 @@ class AppGlass : IXposedHookLoadPackage {
                 val pw = p.thisObject as PopupWindow
                 val panel = XposedHelpers.getObjectField(pw, "mBackgroundView") as? View ?: return@guard
                 if (panel.background == null) return@guard
-                targets[panel] = Target(Role.MENU)
+                val anchor = (XposedHelpers.getObjectField(pw, "mAnchor") as? java.lang.ref.WeakReference<*>)?.get() as? View
+                // Refracts the window it opened over (the anchor's).
+                targets[panel] = Target(Role.MENU).also { t -> anchor?.rootView?.let { t.owner = java.lang.ref.WeakReference(it) } }
                 panel.setWillNotDraw(false)
-                // Grow out of the anchor: from the top when it drops down, from the bottom when it opens above.
-                panel.post {
-                    guard("app glass popup enter") {
-                        val above = try { pw.isAboveAnchor } catch (_: Throwable) { false }
-                        GlassMotion.enter(panel, panel.width / 2f, if (above) panel.height.toFloat() else 0f)
+                // Flows out of the button that opened it (iOS 26), once the panel is laid out and placed.
+                panel.alpha = 0f
+                panel.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        panel.viewTreeObserver.removeOnPreDrawListener(this)
+                        guard("app glass popup enter") {
+                            panel.alpha = 1f
+                            val a = anchor?.takeIf { it.isAttachedToWindow }?.let { av ->
+                                val at = IntArray(2).also { av.getLocationOnScreen(it) }
+                                val pa = IntArray(2).also { panel.getLocationOnScreen(it) }
+                                android.graphics.RectF((at[0] - pa[0]).toFloat(), (at[1] - pa[1]).toFloat(),
+                                    (at[0] - pa[0] + av.width).toFloat(), (at[1] - pa[1] + av.height).toFloat())
+                            }
+                            if (a != null) morphAnchors[panel] = a
+                            GlassMotion.morphIn(panel, a, MORPH_BLUR_DP * panel.resources.displayMetrics.density)
+                        }
+                        return true
                     }
-                }
+                })
             }
         })
     }
@@ -1654,11 +2421,32 @@ class AppGlass : IXposedHookLoadPackage {
                 val bg = decor.background ?: return@guard
                 // Full-screen or transparent windows (pickers, bottom sheets drawn by their content) stay stock.
                 if (bg.opacity == android.graphics.PixelFormat.TRANSPARENT) return@guard
-                if (targets[decor] == null) { targets[decor] = Target(Role.SHEET); decor.invalidate() }
+                if (targets[decor] == null) {
+                    targets[decor] = Target(Role.SHEET).also { t ->
+                        // Refracts the activity under the dialog, dimmed as the window dim shows it.
+                        ownerActivity(d)?.window?.decorView?.let { t.owner = java.lang.ref.WeakReference(it) }
+                        d.window?.attributes?.let { a ->
+                            if (a.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0)
+                                t.veil = Color.argb((a.dimAmount * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
+                        }
+                    }
+                    decor.invalidate()
+                }
                 val content = (decor as? ViewGroup)?.getChildAt(0) ?: decor
                 content.post { guard("app glass dialog enter") { GlassMotion.enter(content) } }
             }
         })
+    }
+
+    /** The activity a dialog was opened from: its owner, else the activity its context wraps. */
+    private fun ownerActivity(d: Dialog): android.app.Activity? {
+        d.ownerActivity?.let { return it }
+        var c: android.content.Context? = d.context
+        while (c is android.content.ContextWrapper) {
+            if (c is android.app.Activity) return c
+            c = c.baseContext
+        }
+        return null
     }
 
     private fun redrawAll() {
@@ -1671,9 +2459,14 @@ class AppGlass : IXposedHookLoadPackage {
         val at = IntArray(2).also { v.getLocationOnScreen(it) }
         val role = targets[v]?.role?.name ?: "-"
         Log.i(TAG, "apptree ${"  ".repeat(depth)}${namesOf(v.javaClass).take(3).joinToString("<")} #${idOf(v) ?: ""} " +
-            "${at[0]},${at[1]} ${v.width}x${v.height} v=${v.visibility} bg=${v.background?.javaClass?.simpleName} role=$role" +
+            "${at[0]},${at[1]} ${v.width}x${v.height} v=${v.visibility} bg=${v.background?.javaClass?.simpleName}${(v.background as? android.graphics.drawable.ColorDrawable)?.let { "#" + Integer.toHexString(it.color) } ?: ""}${if (v.alpha != 1f) " a=" + v.alpha else ""} role=$role" +
             (mirrors[v]?.let { " mirror=${if (it.active) "on" else "off"}@${it.parent?.javaClass?.simpleName}" } ?: "") +
-            (if (v.isSelected) " sel" else ""))
+            (if (v.isSelected) " sel" else "") +
+            (if (v.paddingTop != 0 || v.paddingBottom != 0) " pt=${v.paddingTop} pb=${v.paddingBottom}" else "") +
+            ((v.layoutParams as? ViewGroup.MarginLayoutParams)?.let { if (it.topMargin != 0 || it.bottomMargin != 0) " mt=${it.topMargin} mb=${it.bottomMargin}" else "" } ?: "") +
+            (if (v.translationY != 0f) " ty=${v.translationY}" else "") +
+            ((v as? android.view.ViewGroup)?.let { if (!it.clipToPadding) " noclip" else "" } ?: "") +
+            (if (v is android.widget.TextView && v.text.isNotEmpty()) " \"${v.text.take(12)}\"" else ""))
         if (v is ViewGroup) for (i in 0 until v.childCount) dump(v.getChildAt(i), depth + 1)
     }
 
@@ -1682,10 +2475,21 @@ class AppGlass : IXposedHookLoadPackage {
         /** Room around a mirrored control for its shadow. */
         private const val MIRROR_MARGIN_DP = 14f
         private const val SHADOW_DP = 10f
+        /** Toolbar buttons closer than this share one capsule. */
+        private const val GROUP_GAP_DP = 8f
+        /** The lifted droplet's colour fringe: this many times the look's dispersion (clear glass shows it more). */
+        private const val DROP_DISPERSION = 4f
+        /** The bar's body as the droplet sees it: nearly opaque (the bar's frost hides what is behind it). */
+        private const val DROP_BAR_ALPHA = 0xE6
         /** iOS tab bar: each tab's slot at most this wide, plus this much capsule beyond the outer slots. */
         private const val TAB_SLOT_DP = 76f
         /** The tab bar capsule's height (iOS 26's is about 62 dp; ZTE bars are 56 dp). */
         private const val BAR_HEIGHT_DP = 62f
+    /** A bottom search field: in from the screen sides, and its gap to what is below or beside it. */
+    private const val DOCK_SIDE_DP = 16f
+    private const val FILES_PKG = "zte.com.cn.filer"
+    private const val DOCK_GAP_DP = 10f
+    private const val DOCK_INSET_DP = 10f
     /** Space between a lifted tab bar's capsule and the screen's bottom edge. */
     private const val BAR_GAP_DP = 14f
         private const val TAB_PAD_DP = 4f
@@ -1707,6 +2511,8 @@ class AppGlass : IXposedHookLoadPackage {
         private const val TOOLBAR_ID = "base_sink_toolbar"
         /** How often a header looks for new list pages (ViewPager2 adds them as it goes). */
         private const val UNDER_CHECK_MS = 400L
+        /** Out-of-focus radius of a menu while it is still a blob ([GlassMotion.morphIn]). */
+        private const val MORPH_BLUR_DP = 14f
         /** Space between a search field's pill and a button beside it. */
         private const val FIELD_GAP_DP = 6f
         /** Share of a header's height that is fully frosted before the blur fades out. */
@@ -1736,5 +2542,7 @@ class AppGlass : IXposedHookLoadPackage {
         private val KEY_IDS = setOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "zero", "star", "pound")
         /** Its call buttons (`FunctionButtonsGatherView`: one SIM, SIM 1, SIM 2). */
         private val ACCENT_IDS = setOf("call1_text", "call2_text")
+        /** Calculator key grids. */
+        private val CALC_PAD_IDS = setOf("pad_numeric", "pad_operator", "pad_advanced")
     }
 }

@@ -38,6 +38,8 @@ internal class GlassLayer(
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        // Our glass picks its own light / dark colours: the system's force-dark must not flip them.
+        isForceDarkAllowed = false
         isClickable = false
         isFocusable = false
         clipChildren = false
@@ -70,6 +72,10 @@ internal class GlassMirror(context: Context, val host: View, val margin: Int, pr
     var lensNight = false
     /** A tab bar's press bubble. */
     var bubbleLens: LensGlass? = null
+    /** What the bubble refracts: the window, the bar's surface and its tabs (not only what is behind the bar). */
+    var bubbleBackdrop: PaintedBackdrop? = null
+    /** In a button group (one capsule for touching toolbar buttons): 0 alone, 1 the group's first (draws it), 2 another. */
+    var groupState = 0
     /** The control's own fill colour when it is a coloured (accent) button, 0 when neutral; null until measured. */
     var accent: Int? = null
     /** Showing: the host is visible and glass is on. The host draws nothing in the content only while this is true. */
@@ -84,6 +90,7 @@ internal class GlassMirror(context: Context, val host: View, val margin: Int, pr
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        isForceDarkAllowed = false
         isClickable = false
         isFocusable = false
         setWillNotDraw(false)
@@ -107,13 +114,20 @@ internal class GlassMirror(context: Context, val host: View, val margin: Int, pr
     override fun onTouchEvent(event: android.view.MotionEvent?) = false
 }
 
+/** A lens backdrop drawn by [painter] in screen coordinates, at record time (glass drawn above other glass). */
+internal class PaintedBackdrop(context: Context, private val painter: (Canvas) -> Unit) : OffscreenView(context) {
+    override fun draw(canvas: Canvas) = painter(canvas)
+}
+
 /**
- * The window as a lens backdrop: the DecorView's background (the content view has none, so a bar at the bottom would
+ * The window as a lens backdrop:the DecorView's background (the content view has none, so a bar at the bottom would
  * otherwise refract transparent black) and the content, in screen coordinates. Never attached; the content is drawn
  * through its public `draw`, which does not touch its own render node.
  */
 internal class WindowBackdrop(context: Context, private val decor: View, private val content: View) : OffscreenView(context) {
     private val at = IntArray(2)
+    /** Painted over the window (a dialog's dim behind it, so the glass refracts the scene as it is seen). */
+    var veil = 0
 
     override fun draw(canvas: Canvas) {
         val save = canvas.save()
@@ -125,5 +139,64 @@ internal class WindowBackdrop(context: Context, private val decor: View, private
         canvas.translate(at[0].toFloat() - content.scrollX, at[1].toFloat() - content.scrollY)
         content.draw(canvas)
         canvas.restoreToCount(save)
+        drawVeil(canvas, veil)
+    }
+}
+
+/**
+ * Files' storage in one round glass button beside its docked search pill (iOS battery-ring style): a ring filled to
+ * the used share of [bar] with the percentage inside. Its storage line under the pill is hidden; a tap does what
+ * that line's "details" did ([target]).
+ */
+@SuppressLint("ViewConstructor")
+internal class StorageRing(context: Context, private val bar: android.widget.ProgressBar, private val target: View,
+                           private val info: android.widget.TextView?) : View(context) {
+    private val track = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE; strokeCap = android.graphics.Paint.Cap.ROUND
+    }
+    private val arc = android.graphics.Paint(track)
+    private val text = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = android.graphics.Paint.Align.CENTER
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+    }
+    private val oval = android.graphics.RectF()
+
+    init {
+        isClickable = true
+        isFocusable = true
+        isForceDarkAllowed = false
+        setOnClickListener { guard("app glass storage ring") { target.performClick() } }
+    }
+
+    /** Used share, 0..1. */
+    private fun used(): Float {
+        val span = bar.max - bar.min
+        return if (span <= 0) 0f else ((bar.progress - bar.min).toFloat() / span).coerceIn(0f, 1f)
+    }
+
+    override fun onDraw(c: Canvas) = guard("app glass storage ring draw") {
+        val dp = resources.displayMetrics.density
+        val s = kotlin.math.min(width, height).toFloat()
+        if (s <= 0f) return@guard
+        val night = isNight(this)
+        val ink = if (night) android.graphics.Color.WHITE else 0xFF1C1C1E.toInt()
+        val f = used()
+        val stroke = 3.5f * dp
+        val r = s / 2f - 7f * dp
+        val cx = width / 2f
+        val cy = height / 2f
+        track.strokeWidth = stroke
+        track.color = (ink and 0xFFFFFF) or (0x24 shl 24)
+        c.drawCircle(cx, cy, r, track)
+        // iOS ring colours: the system blue, red when nearly full.
+        arc.strokeWidth = stroke
+        arc.color = if (f >= 0.9f) (if (night) 0xFFFF453A.toInt() else 0xFFFF3B30.toInt()) else (if (night) 0xFF0A84FF.toInt() else 0xFF007AFF.toInt())
+        oval.set(cx - r, cy - r, cx + r, cy + r)
+        if (f > 0f) c.drawArc(oval, -90f, 360f * f, false, arc)
+        text.color = ink
+        text.textSize = r * 0.72f
+        val pct = Math.round(f * 100f)
+        c.drawText("$pct%", cx, cy - (text.descent() + text.ascent()) / 2f, text)
+        contentDescription = info?.text ?: "$pct%"
     }
 }

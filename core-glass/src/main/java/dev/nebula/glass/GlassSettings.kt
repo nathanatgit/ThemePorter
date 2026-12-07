@@ -35,7 +35,7 @@ enum class Surface(
     /** The volume flyout (SystemUI's volume dialog), its music button and ZSound's per-app panel: its own page. */
     VOLUME("volume", "Volume panel", "Notifications & control centre", true, "Nubia's shape"),
     /** Tab bars, search fields, buttons, dial keys and menus in the stock Phone, Contacts, Messages, Gallery, Search, Files and Settings. */
-    SYSTEM_APPS("systemApps", "System apps", "Phone, Contacts, Messages, Gallery, Search, Files, Settings", true, "app's own shape");
+    SYSTEM_APPS("systemApps", "System apps (Experimental)", "Phone, Contacts, Messages, Gallery, Search, Files, Settings, Clock, Calculator", true, "app's own shape");
 
     val isText get() = !hasCorner
 
@@ -857,7 +857,7 @@ object GlassSettings {
     /** Stock apps restyled by the System apps part (besides Settings' app icons). */
     val SYSTEM_APPS = listOf(
         "com.android.dialer", "com.android.contacts", "com.android.messaging", "com.android.gallery3d",
-        "com.zte.mifavor.zsearch", "zte.com.cn.filer", "com.android.settings",
+        "com.zte.mifavor.zsearch", "zte.com.cn.filer", "com.android.settings", "zte.com.cn.alarmclock", "com.android.calculator2",
     )
     val TARGETS = (listOf("com.android.systemui", "com.zte.mifavor.launcher", "com.zte.mifavor.miboard") + SYSTEM_APPS).distinct()
 
