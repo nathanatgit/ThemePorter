@@ -294,7 +294,7 @@ private fun PartToggles(state: GlassUiState, viewModel: GlassViewModel, actions:
 }
 
 /**
- * The stock apps (Phone, Contacts, Messages, Gallery, Search, Files, Settings) need to be ticked in Vector's scope for
+ * The stock apps (Phone, Contacts, Messages, Gallery, Search, Files, Settings, Clock, Calculator) need to be ticked in Vector's scope for
  * the module: this names the ones still missing and asks Vector to add them (Vector shows its own prompt).
  */
 @Composable

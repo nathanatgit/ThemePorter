@@ -3,8 +3,17 @@ package dev.nebula.glass
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.transition.TransitionValues
+import android.transition.Visibility
 import android.view.Choreographer
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import kotlin.math.abs
@@ -35,6 +44,9 @@ object GlassMotion {
     private const val ENTER_MS = 300L
     private const val EXIT_MS = 160L
     private const val ENTER_SCALE = 0.86f
+    /** Shortest press shown for a tap ([LiquidPress]). */
+    const val MIN_PRESS_MS = 180L
+    private const val MORPH_OUT_MS = 260L
 
     /** System "remove animations" (or animator scale 0): jump to the end state. */
     fun reduced(): Boolean = !ValueAnimator.areAnimatorsEnabled()
@@ -159,6 +171,85 @@ object GlassMotion {
                 override fun onAnimationEnd(a: Animator) = finish()
                 override fun onAnimationCancel(a: Animator) = finish()
             }).start()
+    }
+
+    // ---- Menu morph (iOS 26: a menu flows out of the button that opened it) ----
+
+    /**
+     * Places [v] at the morph's progress: [px] across, [py] down (0 = a blob of [anchor]'s size at the anchor, 1 = the
+     * view itself; the spring may overshoot past 1). [anchor] is in [v]'s own px (null: a small blob in the centre);
+     * the blob is kept inside the view (its window clips the rest). Out-of-focus while small ([blurPx] at 0).
+     */
+    fun morph(v: View, anchor: RectF?, px: Float, py: Float, blurPx: Float) {
+        val w = v.width.toFloat()
+        val h = v.height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val sx0 = ((anchor?.width() ?: (w * 0.3f)) / w).coerceIn(0.08f, 1f)
+        val sy0 = ((anchor?.height() ?: (h * 0.3f)) / h).coerceIn(0.08f, 1f)
+        val ax = (anchor?.centerX() ?: (w / 2f)).coerceIn(w * sx0 / 2f, w - w * sx0 / 2f)
+        val ay = (anchor?.centerY() ?: (h / 2f)).coerceIn(h * sy0 / 2f, h - h * sy0 / 2f)
+        v.pivotX = w / 2f
+        v.pivotY = h / 2f
+        v.scaleX = sx0 + (1f - sx0) * px
+        v.scaleY = sy0 + (1f - sy0) * py
+        v.translationX = (1f - px) * (ax - w / 2f)
+        v.translationY = (1f - py) * (ay - h / 2f)
+        val p = min(px, py).coerceIn(0f, 1f)
+        v.alpha = (p * 2.5f).coerceIn(0f, 1f)
+        val r = blurPx * (1f - p)
+        v.setRenderEffect(if (r > 0.5f) RenderEffect.createBlurEffect(r, r, Shader.TileMode.DECAL) else null)
+    }
+
+    private fun unmorph(v: View) {
+        v.scaleX = 1f; v.scaleY = 1f; v.translationX = 0f; v.translationY = 0f; v.alpha = 1f
+        v.setRenderEffect(null)
+        // A lens in the panel recorded its backdrop where the panel was drawn mid-morph (moving it does not redraw).
+        v.invalidate()
+    }
+
+    /**
+     * Opens [v] (a menu panel) out of [anchor] (its px): a blurred blob of the button's size that drops down first
+     * (a teardrop hanging from the button), then widens and comes into focus with a small settle (~0.4 s).
+     */
+    fun morphIn(v: View, anchor: RectF?, blurPx: Float) {
+        if (reduced()) return
+        lateinit var s: Springs
+        lateinit var x: Spring
+        lateinit var y: Spring
+        s = Springs {
+            morph(v, anchor, x.value, y.value, blurPx)
+            if (s.resting || !v.isAttachedToWindow) unmorph(v)
+        }
+        x = s.add(0f, 0.66f, 240f, 0.002f)
+        y = s.add(0f, 0.74f, 420f, 0.002f)
+        x.target = 1f
+        y.target = 1f
+        morph(v, anchor, 0f, 0f, blurPx)
+        s.kick()
+    }
+
+    /**
+     * The popup's exit transition: the menu narrows back into a blob and flows up into [anchorOf]'s rect (the
+     * view's px), going out of focus; the popup is dismissed when it ends.
+     */
+    fun morphOut(blurPx: Float, anchorOf: (View) -> RectF?): android.transition.Transition = object : Visibility() {
+        override fun onDisappear(root: ViewGroup, view: View, start: TransitionValues?, end: TransitionValues?): Animator? {
+            if (reduced() || view.width <= 0) return null
+            val anchor = anchorOf(view)
+            return ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = MORPH_OUT_MS
+                interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+                addUpdateListener {
+                    val t = it.animatedValue as Float
+                    // Width goes first, the height last: it is a tall drop when it reaches the button.
+                    morph(view, anchor, 1f - min(1f, t * 1.25f), 1f - t * t, blurPx)
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(a: Animator) { unmorph(view) }
+                    override fun onAnimationCancel(a: Animator) { unmorph(view) }
+                })
+            }
+        }
     }
 
     /**
@@ -291,12 +382,25 @@ object GlassMotion {
             if (pressed) onFrame()
         }
 
+        private var downAt = 0L
+        private val release = Runnable { if (pressed) { pressed = false; progress.target = 0f; x.target = startX; y.target = startY; springs.kick() } }
+        private val handler by lazy { Handler(Looper.getMainLooper()) }
+
         fun setPressed(on: Boolean) {
-            if (on == pressed) return
-            pressed = on
-            if (on) { x.snap(startX); y.snap(startY); progress.target = 1f }
-            else { progress.target = 0f; x.target = startX; y.target = startY }
-            springs.kick()
+            if (on) {
+                handler.removeCallbacks(release)
+                if (pressed) return
+                pressed = true
+                downAt = SystemClock.uptimeMillis()
+                x.snap(startX); y.snap(startY); progress.target = 1f
+                springs.kick()
+                return
+            }
+            if (!pressed) return
+            // A quick tap still lights and swells the glass fully before it lets go (iOS: about 0.2 s of glow).
+            val held = SystemClock.uptimeMillis() - downAt
+            if (held < MIN_PRESS_MS && !reduced()) { handler.removeCallbacks(release); handler.postDelayed(release, MIN_PRESS_MS - held) }
+            else release.run()
         }
 
         /** The layer transform of a [w] x [h] control that grows by [grow] px when pressed: [out] = sx, sy, tx, ty. */

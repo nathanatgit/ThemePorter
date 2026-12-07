@@ -58,7 +58,11 @@ class LensGlass {
         reducedTransparency = GlassAccessibility.prefersReducedTransparency(context)
     }
 
-    fun draw(canvas: Canvas, glass: View, backdrop: View?, shape: RectF? = null): Boolean {
+    /**
+     * Draws the glass of [glass] over [backdrop] (screen px). [origin]: the glass view's screen position to sample at
+     * instead of its transformed one, so a view scaled / moved by an animation keeps its backdrop in place.
+     */
+    fun draw(canvas: Canvas, glass: View, backdrop: View?, shape: RectF? = null, origin: IntArray? = null): Boolean {
         val r = renderer ?: return false
         val source = backdrop ?: glass.parent as? View ?: return false
         if (GlassRegistry.isCapturing(glass) || !r.isAvailable) return false
@@ -128,7 +132,7 @@ class LensGlass {
             outlineRect.set(cx - hw, cy - hh, cx + hw, cy + hh)
             GlassOutline.draw(canvas, outlineRect, rTL, rTR, rBR, rBL, outline, outlineWidthPx)
         }
-        return r.draw(canvas, glass, source, params, margin)
+        return r.draw(canvas, glass, source, params, margin, origin)
     }
 
     private val outlineRect = RectF()

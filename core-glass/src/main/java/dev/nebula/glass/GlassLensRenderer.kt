@@ -382,7 +382,9 @@ class GlassLensRenderer {
         glassView: View,
         parent: View,
         params: LensParams,
-        margin: Int
+        margin: Int,
+        /** The glass view's screen position to use instead of its transformed one (a panel mid-animation). */
+        origin: IntArray? = null
     ): Boolean {
         if (shaderBroken) return false
         if (!canvas.isHardwareAccelerated) return false
@@ -402,7 +404,7 @@ class GlassLensRenderer {
 
         // 计算相对背景视图的偏移（屏幕坐标差：兼容滚动容器，且背景视图在
         // 另一个 window（Dialog/PopupWindow）时也成立）
-        glassView.getLocationOnScreen(location)
+        if (origin != null) { location[0] = origin[0]; location[1] = origin[1] } else glassView.getLocationOnScreen(location)
         parent.getLocationOnScreen(parentLocation)
         val offsetX = (location[0] - parentLocation[0]).toFloat()
         val offsetY = (location[1] - parentLocation[1]).toFloat()
