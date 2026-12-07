@@ -1,5 +1,6 @@
 // Vendored from Kyant0/AndroidLiquidGlass@kmp (app/src/commonMain/kotlin/com/kyant/backdrop/catalog/components/LiquidSlider.kt),
-// Apache License 2.0, Copyright 2025 Kyant: third_party/kyant-backdrop/LICENSE. Local change: package name.
+// Apache License 2.0, Copyright 2025 Kyant: third_party/kyant-backdrop/LICENSE. Local changes: package name; drags accumulate in
+// `dragValue` instead of adding to the last value handed back (a rounding caller swallowed slow drags).
 package com.nathanhanapps.nebulathemestudio.ui.liquid
 
 import androidx.compose.foundation.background
@@ -74,6 +75,8 @@ fun LiquidSlider(
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
         var didDrag by remember { mutableStateOf(false) }
+        // Where the finger has dragged the value to, unrounded.
+        var dragValue by remember { mutableStateOf(0f) }
         val dampedDragAnimation = remember(animationScope) {
             DampedDragAnimation(
                 animationScope = animationScope,
@@ -82,10 +85,10 @@ fun LiquidSlider(
                 visibilityThreshold = visibilityThreshold,
                 initialScale = 1f,
                 pressedScale = 1.5f,
-                onDragStarted = {},
+                onDragStarted = { didDrag = false; dragValue = targetValue },
                 onDragStopped = {
                     if (didDrag) {
-                        onValueChange(targetValue)
+                        onValueChange(dragValue)
                     }
                 },
                 onDrag = { _, dragAmount ->
@@ -93,10 +96,8 @@ fun LiquidSlider(
                         didDrag = dragAmount.x != 0f
                     }
                     val delta = (valueRange.endInclusive - valueRange.start) * (dragAmount.x / trackWidth)
-                    onValueChange(
-                        if (isLtr) (targetValue + delta).coerceIn(valueRange)
-                        else (targetValue - delta).coerceIn(valueRange)
-                    )
+                    dragValue = (if (isLtr) dragValue + delta else dragValue - delta).coerceIn(valueRange)
+                    onValueChange(dragValue)
                 }
             )
         }
