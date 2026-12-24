@@ -68,6 +68,11 @@ fun IconsScreen(
     val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importApk) }
     val pickMtz = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importMtz) }
     var showPacks by remember { mutableStateOf(false) }
+    var showAssignments by remember { mutableStateOf(false) }
+    if (showAssignments) {
+        IndividualIconsScreen(state, vm) { showAssignments = false }
+        return
+    }
     val style = state.style
     val busy = state.progress != null
 
@@ -133,10 +138,20 @@ fun IconsScreen(
                 }
             }
 
+            item {
+                GroupCard {
+                    SettingRow(
+                        L("Assign individual icons"), L("Choose a different icon for each app"),
+                        R.drawable.ic_grid, 0xFF5E5CE6,
+                        onClick = { if (!busy) { vm.loadIndividualApps(); showAssignments = true } },
+                    )
+                }
+            }
+
             item { SectionLabel(L("Icon source")) }
             item {
                 GroupCard {
-                    val src = style.source
+                    val src = style.source?.takeUnless { it.kind == IconsViewModel.KIND_CUSTOM }
                     // No change: the icons of whatever theme is applied in Nubia's Themes app, restyled as above.
                     SettingRow(
                         title = L("Current theme icons"),

@@ -60,6 +60,8 @@ interface ThemeSource : Closeable {
     val author: String
     val description: String
     val icons: List<SourceIcon>
+    /** Artwork available for manual selection, including unmapped icons where the source supplies a catalog. */
+    val catalogIcons: List<SourceIcon> get() = icons
     val extras: SourceExtras
 
     /** File names of the packs this source is made of, main one first. One entry unless several were combined. */

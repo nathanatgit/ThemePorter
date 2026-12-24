@@ -58,6 +58,15 @@ object AppFilterParser {
         )
     }
 
+    /** Names from the common icon-pack drawable.xml catalog (including icons without appfilter mappings). */
+    fun parseDrawableCatalog(xml: String): List<String> {
+        val nodes = SafeXml.parse(xml).getElementsByTagName("item")
+        return (0 until nodes.length).mapNotNull { i ->
+            val item = nodes.item(i) as? Element ?: return@mapNotNull null
+            normalizeDrawable(item.getAttribute("drawable")).takeIf(String::isNotEmpty)
+        }.distinct()
+    }
+
     fun parseComponent(raw: String): AppComponent? {
         val match = componentPattern.find(raw.trim()) ?: return null
         val packageName = match.groupValues[1].trim()

@@ -13,6 +13,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import dev.nebula.glass.GlassSettings
+import dev.nebula.glass.GrayscaleCurve
+import dev.nebula.glass.IconCurve
 import dev.nebula.glass.IconComposer
 import dev.nebula.glass.IconRender
 import dev.nebula.glass.IconStyle
@@ -160,13 +162,14 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
     private fun compute(cn: ComponentName, original: Bitmap, style: IconStyle, render: IconRender): Bitmap? {
         val src = style.source?.let { ref -> sourceIndex(ref.id, ref.version)?.let { it to ref } }
         val entry = src?.first?.lookup(cn)
-        if (entry == null && render == IconRender.DEFAULT && style.shape.isDefault) return null
+        val curve = src?.first?.curve("${cn.packageName}/${cn.className}")
+        if (entry == null && curve == null && render == IconRender.DEFAULT && style.shape.isDefault) return null
         val size = original.width.coerceIn(48, 256)
         // Flat art is separated from its plate for source and stock icons alike (stock adaptive icons often carry
         // their whole art, plate included, in the foreground layer).
         val force = style.forceSeparate
-        val pkey = if (entry != null) "${cn.flattenToShortString()}|src:${src.second.id}:${src.second.version}|$size|$force"
-            else "${cn.flattenToShortString()}|own:${System.identityHashCode(original)}|$size|$force"
+        val pkey = if (entry != null) "${cn.flattenToShortString()}|src:${src!!.second.id}:${src.second.version}|$size|$force"
+            else "${cn.flattenToShortString()}|own:${System.identityHashCode(original)}|curve:${if (curve != null) src?.second?.version else 0}|$size|$force"
         val p = prepared.get(pkey) ?: run {
             val own = original.copy(Bitmap.Config.ARGB_8888, false) ?: return null
             // The launcher pads its bitmaps; remember where the icon really is (Clear plates, source placement).
@@ -198,7 +201,9 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
                 }
             }
             val k = size / own.width.toFloat()
-            IconComposer.prepare(full, fg, size, RectF(box.left * k, box.top * k, box.right * k, box.bottom * k), force).also {
+            val curvedFull = if (curve != null) IconCurve.apply(full, curve) else full
+            val curvedFg = if (curve != null && fg != null) IconCurve.apply(fg, curve) else fg
+            IconComposer.prepare(curvedFull, curvedFg, size, RectF(box.left * k, box.top * k, box.right * k, box.bottom * k), force).also {
                 prepared.put(pkey, it)
                 dump(cn, own, full, fg, it)
             }
@@ -310,6 +315,7 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
         val version: Long,
         private val byComponent: Map<String, Entry>,
         private val byPackage: Map<String, Entry>,
+        private val curves: Map<String, GrayscaleCurve>,
     ) {
         data class Entry(val file: String, val fg: Boolean)
 
@@ -317,7 +323,12 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
 
         fun lookup(cn: ComponentName): Entry? =
             if (cn.className.endsWith(LauncherIcons.SHORTCUT_SUFFIX)) null
-            else byComponent["${cn.packageName}/${cn.className}"] ?: byPackage[cn.packageName]
+            else lookup("${cn.packageName}/${cn.className}", cn.packageName)
+
+        internal fun lookup(component: String, packageName: String): Entry? =
+            byComponent[component] ?: byPackage[packageName]
+
+        internal fun curve(component: String): GrayscaleCurve? = curves[component]
 
         companion object {
             private val safe = Regex("[0-9]{1,6}")
@@ -335,9 +346,23 @@ internal class IconRestyler(private val ctx: Context, private val onReady: () ->
                     files[f] = entry
                     byComponent[e.optString("c")] = entry
                 }
+                // Manual choices take precedence over both automatic component and package matches.
+                o.optJSONObject("overrides")?.let { overrides ->
+                    overrides.keys().forEach { component ->
+                        val e = overrides.optJSONObject(component) ?: return@forEach
+                        val f = e.optString("f")
+                        if (safe.matches(f)) byComponent[component] = Entry(f, e.optBoolean("fg", false))
+                    }
+                }
                 val byPackage = HashMap<String, Entry>()
                 o.optJSONObject("packages")?.let { p -> p.keys().forEach { k -> files[p.optString(k)]?.let { byPackage[k] = it } } }
-                return SourceIndex(id, version, byComponent, byPackage)
+                val curves = HashMap<String, GrayscaleCurve>()
+                o.optJSONObject("curves")?.let { values ->
+                    values.keys().forEach { component ->
+                        GrayscaleCurve.fromJson(values.optJSONArray(component))?.takeUnless { it.isIdentity }?.let { curves[component] = it }
+                    }
+                }
+                return SourceIndex(id, version, byComponent, byPackage, curves)
             }
         }
     }
