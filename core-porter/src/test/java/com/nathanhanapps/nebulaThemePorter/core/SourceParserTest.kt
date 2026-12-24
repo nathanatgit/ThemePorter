@@ -38,6 +38,12 @@ class SourceParserTest {
     }
 
     @Test
+    fun drawableCatalogIncludesUnmappedArtworkAndDeduplicates() {
+        val xml = """<resources><category title="Extras"/><item drawable="extra"/><item drawable="@drawable/other.png"/><item drawable="extra"/><item/></resources>"""
+        assertEquals(listOf("extra", "other"), AppFilterParser.parseDrawableCatalog(xml))
+    }
+
+    @Test
     fun componentWithoutActivityKeepsPackageOnly() {
         val component = AppFilterParser.parseComponent("ComponentInfo{com.example.app/}")
         assertEquals("com_example_app", component!!.stem)

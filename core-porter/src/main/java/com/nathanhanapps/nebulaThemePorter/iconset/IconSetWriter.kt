@@ -14,6 +14,7 @@ import com.nathanhanapps.nebulaThemePorter.source.InstalledApps
 import com.nathanhanapps.nebulaThemePorter.source.SourceKind
 import com.nathanhanapps.nebulaThemePorter.source.ThemeSource
 import com.nathanhanapps.nebulaThemePorter.source.ZmtpSource
+import dev.nebula.glass.GrayscaleCurve
 import java.io.File
 import java.util.Locale
 import org.json.JSONArray
@@ -36,6 +37,7 @@ object IconSetWriter {
     const val SIZE = 192
 
     data class Result(val count: Int, val total: Int)
+    data class AssignmentResult(val count: Int, val empty: Boolean)
 
     fun write(source: ThemeSource, apps: List<InstalledApps.LauncherApp>, dir: File, onProgress: (Int, Int) -> Unit = { _, _ -> }): Result {
         dir.mkdirs()
@@ -55,6 +57,134 @@ object IconSetWriter {
         File(dir, INDEX).writeText(JSONObject().put("size", SIZE).put("icons", icons).put("packages", packages).toString())
         onProgress(apps.size, apps.size)
         return Result(n, apps.size)
+    }
+
+    /**
+     * Adds or replaces a component-specific manual choice without disturbing the source's automatic matches.
+     * Manual entries live in a separate object so removing one restores the original source match immediately.
+     */
+    @Synchronized
+    fun assign(source: ThemeSource, icon: SourceIcon, app: InstalledApps.LauncherApp, dir: File): AssignmentResult {
+        dir.mkdirs()
+        val indexFile = File(dir, INDEX)
+        val root = readIndex(indexFile)
+        val next = nextFile(root)
+        val written = try {
+            writeIcon(source, icon, File(dir, "$next.png"), File(dir, "$next.fg.png"))
+                ?: throw IllegalArgumentException("The selected icon could not be decoded")
+        } catch (t: Throwable) {
+            File(dir, "$next.png").delete()
+            File(dir, "$next.fg.png").delete()
+            throw t
+        }
+        val component = "${app.packageName}/${app.activityName}"
+        val overrides = root.optJSONObject("overrides") ?: JSONObject().also { root.put("overrides", it) }
+        val previous = overrides.optJSONObject(component)?.optString("f")?.takeIf(::safeFile)
+        overrides.put(component, JSONObject().put("f", next).put("fg", written))
+        writeIndex(indexFile, root)
+        previous?.let { old ->
+            File(dir, "$old.png").delete()
+            File(dir, "$old.fg.png").delete()
+        }
+        return stats(root)
+    }
+
+    /** Removes a manual choice. The source's automatic component/package match remains intact. */
+    @Synchronized
+    fun removeAssignment(component: String, dir: File): AssignmentResult {
+        val indexFile = File(dir, INDEX)
+        val root = readIndex(indexFile)
+        val overrides = root.optJSONObject("overrides")
+        val previous = overrides?.optJSONObject(component)?.optString("f")?.takeIf(::safeFile)
+        overrides?.remove(component)
+        writeIndex(indexFile, root)
+        previous?.let { old ->
+            File(dir, "$old.png").delete()
+            File(dir, "$old.fg.png").delete()
+        }
+        return stats(root)
+    }
+
+    /** Updates a component's non-destructive curve independently of its source icon assignment. */
+    @Synchronized
+    fun setCurve(component: String, curve: GrayscaleCurve, dir: File): AssignmentResult {
+        // Validate before touching the index, including points received from UI gestures.
+        requireNotNull(GrayscaleCurve.fromJson(curve.toJson())) { "Invalid icon curve" }
+        dir.mkdirs()
+        val file = File(dir, INDEX)
+        val root = readIndex(file)
+        val curves = root.optJSONObject("curves") ?: JSONObject().also { root.put("curves", it) }
+        if (curve.isIdentity) curves.remove(component) else curves.put(component, curve.toJson())
+        writeIndex(file, root)
+        return stats(root)
+    }
+
+    /** Copy manual choices and curves when changing the automatic source. Files and index stay self-contained. */
+    fun copyAssignments(from: File, to: File): AssignmentResult {
+        val sourceRoot = readIndex(File(from, INDEX))
+        val original = sourceRoot.optJSONObject("overrides")
+        val file = File(to, INDEX)
+        val root = readIndex(file)
+        val dest = root.optJSONObject("overrides") ?: JSONObject().also { root.put("overrides", it) }
+        original?.keys()?.forEach { component ->
+            val entry = original.optJSONObject(component) ?: return@forEach
+            val old = entry.optString("f")
+            if (!safeFile(old)) return@forEach
+            val full = File(from, "$old.png")
+            if (!full.isFile) return@forEach
+            val name = nextFile(root)
+            full.copyTo(File(to, "$name.png"), overwrite = true)
+            val fg = entry.optBoolean("fg") && File(from, "$old.fg.png").isFile
+            if (fg) File(from, "$old.fg.png").copyTo(File(to, "$name.fg.png"), overwrite = true)
+            dest.put(component, JSONObject().put("f", name).put("fg", fg))
+        }
+        sourceRoot.optJSONObject("curves")?.let { originalCurves ->
+            val destCurves = root.optJSONObject("curves") ?: JSONObject().also { root.put("curves", it) }
+            originalCurves.keys().forEach { component ->
+                val curve = GrayscaleCurve.fromJson(originalCurves.optJSONArray(component))
+                if (curve != null && !curve.isIdentity) destCurves.put(component, curve.toJson())
+            }
+        }
+        writeIndex(file, root)
+        return stats(root)
+    }
+
+    /** Creates an index for a set made only of manual assignments. */
+    fun ensureIndex(dir: File) {
+        dir.mkdirs()
+        val file = File(dir, INDEX)
+        if (!file.exists()) writeIndex(file, JSONObject().put("size", SIZE).put("icons", JSONArray()).put("packages", JSONObject()))
+    }
+
+    private fun readIndex(file: File): JSONObject =
+        if (file.exists()) JSONObject(file.readText())
+        else JSONObject().put("size", SIZE).put("icons", JSONArray()).put("packages", JSONObject())
+
+    private fun nextFile(root: JSONObject): String {
+        var max = 0
+        val icons = root.optJSONArray("icons")
+        if (icons != null) for (i in 0 until icons.length()) max = maxOf(max, icons.optJSONObject(i)?.optString("f")?.toIntOrNull() ?: 0)
+        root.optJSONObject("overrides")?.let { o -> o.keys().forEach { k -> max = maxOf(max, o.optJSONObject(k)?.optString("f")?.toIntOrNull() ?: 0) } }
+        return (max + 1).toString()
+    }
+
+    private fun stats(root: JSONObject): AssignmentResult {
+        val components = HashSet<String>()
+        root.optJSONArray("icons")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.optString("c")?.takeIf(String::isNotEmpty)?.let(components::add) }
+        root.optJSONObject("overrides")?.keys()?.forEach(components::add)
+        root.optJSONObject("curves")?.keys()?.forEach(components::add)
+        return AssignmentResult(components.size, components.isEmpty())
+    }
+
+    private fun safeFile(name: String) = name.matches(Regex("[0-9]{1,6}"))
+
+    private fun writeIndex(file: File, root: JSONObject) {
+        val tmp = File(file.parentFile, "$INDEX.tmp")
+        tmp.writeText(root.toString())
+        if (!tmp.renameTo(file)) {
+            tmp.delete()
+            throw java.io.IOException("Could not update icon index")
+        }
     }
 
     /** Writes the full icon and, for layered sources, the glyph. Returns whether a glyph layer was written. */
@@ -81,7 +211,7 @@ object IconSetWriter {
         return false
     }
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val paint by lazy { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
 
     private fun visible(b: Bitmap): Rect {
         val ix = b.width / 6

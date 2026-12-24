@@ -17,6 +17,9 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nathanhanapps.nebulaThemePorter.iconset.IconSetWriter
+import com.nathanhanapps.nebulaThemePorter.core.SourceIcon
+import com.nathanhanapps.nebulaThemePorter.render.Bitmaps
+import com.nathanhanapps.nebulaThemePorter.source.SourceExtras
 import com.nathanhanapps.nebulaThemePorter.source.IconPackSource
 import com.nathanhanapps.nebulaThemePorter.source.InstalledApps
 import com.nathanhanapps.nebulaThemePorter.source.MtzSource
@@ -24,6 +27,8 @@ import com.nathanhanapps.nebulaThemePorter.source.SourceKind
 import com.nathanhanapps.nebulaThemePorter.source.ThemeSource
 import dev.nebula.glass.GlassSettings
 import dev.nebula.glass.GlassSkin
+import dev.nebula.glass.GrayscaleCurve
+import dev.nebula.glass.IconCurve
 import dev.nebula.glass.IconAppearance
 import dev.nebula.glass.IconComposer
 import dev.nebula.glass.IconRender
@@ -35,6 +40,7 @@ import dev.nebula.glass.ui.L
 import dev.nebula.glass.ui.SettingsStore
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,6 +51,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+data class IndividualApp(
+    val app: InstalledApps.LauncherApp,
+    val icon: Bitmap,
+    val manuallyAssigned: Boolean,
+    /** Unadjusted art; curve editing always starts from these original pixels. */
+    val baseIcon: Bitmap = icon,
+    val curve: GrayscaleCurve = GrayscaleCurve(),
+) {
+    val component: String get() = "${app.packageName}/${app.activityName}"
+}
+
+data class SourceIconChoice(val index: Int, val label: String, val icon: Bitmap)
 
 data class IconsUiState(
     val style: IconStyle = IconStyle(),
@@ -62,6 +81,13 @@ data class IconsUiState(
     val progressLabel: String = "",
     val packs: List<InstalledApps.IconPack>? = null,
     val notice: String? = null,
+    val individualApps: List<IndividualApp>? = null,
+    val catalog: List<SourceIconChoice> = emptyList(),
+    val catalogTotal: Int = 0,
+    val catalogHasMore: Boolean = false,
+    val catalogLabel: String? = null,
+    val catalogReady: Boolean = false,
+    val catalogLoading: Boolean = false,
 )
 
 /** Home screen icons: appearance, tint, icon source import, and the launcher editor entry. */
@@ -82,6 +108,11 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
     private val prepared = ConcurrentHashMap<String, IconComposer.Prepared>()
     private var wallpaper: Bitmap? = null
     private var renderJob: Job? = null
+    private var catalogJob: Job? = null
+    private var catalogSource: ThemeSource? = null
+    private var catalogMatches: List<SourceIcon> = emptyList()
+    private var catalogNext = 0
+    private var catalogGeneration = 0
 
     /** The Clear plates' glass look, so the preview re-renders when the glass page changes it. */
     private var plateLook: Pair<dev.nebula.glass.GlassStyle, dev.nebula.glass.GlassStyle>? = null
@@ -101,6 +132,7 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         store.removeListener(onStore)
+        catalogSource?.close()
         super.onCleared()
     }
 
@@ -156,18 +188,50 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun importPack(pack: InstalledApps.IconPack) = import(pack.label) { IconPackSource.open(app, File(pack.apkPath)) }
-    fun importApk(uri: Uri) = import(null) { IconPackSource.open(app, uri) }
-    fun importMtz(uri: Uri) = import(null) { MtzSource.open(app, uri) }
+    fun importPack(pack: InstalledApps.IconPack) = import(pack.label, SourceDescriptor(SourceKind.ICON_PACK, path = pack.apkPath)) {
+        IconPackSource.open(app, File(pack.apkPath))
+    }
+    fun importApk(uri: Uri) {
+        persist(uri)
+        import(null, SourceDescriptor(SourceKind.ICON_PACK, uri = uri.toString())) { IconPackSource.open(app, uri) }
+    }
+    fun importMtz(uri: Uri) {
+        persist(uri)
+        import(null, SourceDescriptor(SourceKind.MTZ, uri = uri.toString())) { MtzSource.open(app, uri) }
+    }
 
     fun removeSource() {
         val ref = mutable.value.style.source ?: return
-        edit { copy(source = null) }
-        viewModelScope.launch(Dispatchers.IO) { File(setsDir(), ref.id).deleteRecursively() }
+        if (ref.kind == KIND_CUSTOM || mutable.value.progress != null) return
+        mutable.update { it.copy(progress = 0f, progressLabel = L("Updating icon source…")) }
+        viewModelScope.launch {
+            try {
+                val id = "m" + java.util.UUID.randomUUID().toString().replace("-", "")
+                val dir = File(setsDir(), id)
+                val result = withContext(Dispatchers.IO) {
+                    IconSetWriter.ensureIndex(dir)
+                    IconSetWriter.copyAssignments(File(setsDir(), ref.id), dir)
+                }
+                val replacement = if (result.empty) null else IconSourceRef(id, L("Custom icons"), KIND_CUSTOM, result.count, System.currentTimeMillis())
+                prepared.clear()
+                edit { copy(source = replacement) }
+                mutable.update { it.copy(individualApps = null) }
+                withContext(Dispatchers.IO) {
+                    if (result.empty) dir.deleteRecursively()
+                    File(setsDir(), ref.id).deleteRecursively()
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "remove icon source failed", t)
+                mutable.update { it.copy(notice = t.message ?: L("This file could not be read.")) }
+            } finally {
+                mutable.update { it.copy(progress = null) }
+            }
+        }
     }
 
-    private fun import(label: String?, open: suspend () -> ThemeSource) {
+    private fun import(label: String?, descriptor: SourceDescriptor, open: suspend () -> ThemeSource) {
         if (mutable.value.progress != null) return
+        val previous = mutable.value.style.source
         mutable.update { it.copy(progress = 0f, progressLabel = L("Reading the icon source…")) }
         viewModelScope.launch {
             try {
@@ -183,9 +247,9 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
                             dir.deleteRecursively()
                             null
                         } else {
-                            // Only the newest set is kept.
-                            setsDir().listFiles()?.filter { it.name != id }?.forEach { it.deleteRecursively() }
-                            IconSourceRef(id, label ?: source.suggestedLabel, kindOf(source.kind), result.count, System.currentTimeMillis())
+                            File(dir, SOURCE_META).writeText(descriptor.toJson().toString())
+                            val count = previous?.let { IconSetWriter.copyAssignments(File(setsDir(), it.id), dir).count } ?: result.count
+                            IconSourceRef(id, label ?: source.suggestedLabel, kindOf(source.kind), count, System.currentTimeMillis())
                         }
                     }
                 }
@@ -194,6 +258,8 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     prepared.clear()
                     edit { copy(source = ref) }
+                    mutable.update { it.copy(individualApps = null) }
+                    previous?.takeIf { it.id != ref.id }?.let { old -> withContext(Dispatchers.IO) { File(setsDir(), old.id).deleteRecursively() } }
                     mutable.update { it.copy(notice = L("%d app icons ready").replace("%d", ref.count.toString())) }
                 }
             } catch (t: Throwable) {
@@ -212,6 +278,293 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun setsDir() = File(app.filesDir, GlassSettings.ICONSET_DIR).apply { mkdirs() }
+
+    // ---- Individual assignments ----
+
+    fun loadIndividualApps() {
+        if (mutable.value.individualApps != null) return
+        viewModelScope.launch {
+            val entries = withContext(Dispatchers.IO) {
+                val sourceId = mutable.value.style.source?.id
+                val index = sourceId?.let(::readIndex)
+                val assigned = assignedComponents(sourceId)
+                val pm = app.packageManager
+                runCatching { InstalledApps.launcherApps(app) }.getOrDefault(emptyList())
+                    .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+                    .mapNotNull { launcher ->
+                        val drawable = runCatching { pm.getActivityIcon(ComponentName(launcher.packageName, launcher.activityName)) }.getOrNull()
+                            ?: return@mapNotNull null
+                        val bitmap = Bitmap.createBitmap(APP_ICON_PX, APP_ICON_PX, Bitmap.Config.ARGB_8888)
+                        drawable.setBounds(0, 0, APP_ICON_PX, APP_ICON_PX)
+                        drawable.draw(Canvas(bitmap))
+                        val component = "${launcher.packageName}/${launcher.activityName}"
+                        val assignedFile = assigned[component]
+                        val entry = index?.optString("c:$component")?.ifEmpty { index.optString("p:${launcher.packageName}") }
+                        val sourceFile = entry?.substringBefore('|')?.takeIf { it.matches(Regex("[0-9]{1,6}")) }
+                        val base = if (sourceId != null && sourceFile != null) {
+                            BitmapFactory.decodeFile(File(File(setsDir(), sourceId), "$sourceFile.png").path)
+                        } else null
+                        val raw = if (base != null && (base.width != APP_ICON_PX || base.height != APP_ICON_PX)) {
+                            Bitmap.createScaledBitmap(base, APP_ICON_PX, APP_ICON_PX, true)
+                        } else base ?: bitmap
+                        val curve = GrayscaleCurve.fromJson(index?.optJSONArray("t:$component")) ?: GrayscaleCurve()
+                        IndividualApp(launcher, IconCurve.apply(raw, curve), assignedFile != null, raw, curve)
+                    }
+            }
+            mutable.update { it.copy(individualApps = entries) }
+        }
+    }
+
+    fun openCurrentCatalog() {
+        val ref = mutable.value.style.source ?: return
+        val dir = File(setsDir(), ref.id)
+        // Older imports have no source descriptor. Their cached automatic matches remain browsable.
+        openCatalog(null) {
+            val descriptor = runCatching { SourceDescriptor.fromJson(JSONObject(File(dir, SOURCE_META).readText())) }.getOrNull()
+            if (descriptor == null) cachedCatalog(dir, ref.label) else try {
+                descriptor.open(app)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                cachedCatalog(dir, ref.label)
+            }
+        }
+    }
+
+    fun openPackCatalog(pack: InstalledApps.IconPack) = openCatalog(pack.label) { IconPackSource.open(app, File(pack.apkPath)) }
+
+    fun openApkCatalog(uri: Uri) {
+        persist(uri)
+        openCatalog(null) { IconPackSource.open(app, uri) }
+    }
+
+    fun openMtzCatalog(uri: Uri) {
+        persist(uri)
+        openCatalog(null) { MtzSource.open(app, uri) }
+    }
+
+    private fun openCatalog(label: String?, open: suspend () -> ThemeSource) {
+        catalogJob?.cancel()
+        catalogGeneration++
+        val previous = catalogSource
+        catalogSource = null
+        mutable.update { it.copy(catalog = emptyList(), catalogTotal = 0, catalogHasMore = false, catalogLabel = label, catalogReady = false, catalogLoading = true) }
+        catalogJob = viewModelScope.launch {
+            try {
+                if (previous != null) withContext(Dispatchers.IO) { synchronized(previous) { previous.close() } }
+                val source = withContext(Dispatchers.IO) { open() }
+                catalogSource = source
+                catalogNext = 0
+                catalogMatches = source.catalogIcons
+                mutable.update { it.copy(catalogLabel = label ?: source.suggestedLabel, catalogTotal = catalogMatches.size, catalogHasMore = catalogMatches.isNotEmpty(), catalogReady = true, catalogLoading = false) }
+                loadMoreCatalog()
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Log.w(TAG, "catalog open failed", t)
+                mutable.update { it.copy(catalogLoading = false, notice = t.message ?: L("This file could not be read.")) }
+            }
+        }
+    }
+
+    fun searchCatalog(query: String) {
+        catalogJob?.cancel()
+        catalogGeneration++
+        catalogNext = 0
+        val source = catalogSource ?: return
+        val q = query.trim().lowercase()
+        catalogMatches = if (q.isEmpty()) source.catalogIcons else source.catalogIcons.filter { icon ->
+            q in icon.key.lowercase() || q in (icon.component?.packageName?.lowercase() ?: "") || q in (icon.component?.className?.lowercase() ?: "")
+        }
+        mutable.update { it.copy(catalog = emptyList(), catalogTotal = catalogMatches.size, catalogHasMore = catalogMatches.isNotEmpty(), catalogLoading = false) }
+        loadMoreCatalog()
+    }
+
+    fun loadMoreCatalog() {
+        if (mutable.value.catalogLoading) return
+        val source = catalogSource ?: return
+        val start = catalogNext
+        if (start >= catalogMatches.size) return
+        val end = minOf(start + CATALOG_PAGE, catalogMatches.size)
+        val generation = catalogGeneration
+        val page = catalogMatches.subList(start, end).mapIndexed { i, icon -> start + i to icon }
+        mutable.update { it.copy(catalogLoading = true) }
+        catalogJob = viewModelScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                synchronized(source) {
+                    page.mapNotNull { (index, icon) ->
+                        runCatching { source.decode(icon.id, CATALOG_ICON_PX) }.getOrNull()?.let { bmp ->
+                            SourceIconChoice(index, icon.component?.packageName ?: icon.key.substringAfterLast('/').substringBeforeLast('.'), Bitmaps.fit(bmp, CATALOG_ICON_PX))
+                        }
+                    }
+                }
+            }
+            if (generation == catalogGeneration) {
+                catalogNext = end
+                mutable.update { it.copy(catalog = it.catalog + decoded, catalogHasMore = end < catalogMatches.size, catalogLoading = false) }
+            }
+        }
+    }
+
+    fun closeCatalog() {
+        catalogJob?.cancel()
+        catalogGeneration++
+        val source = catalogSource
+        catalogSource = null
+        if (source != null) viewModelScope.launch(Dispatchers.IO) { synchronized(source) { source.close() } }
+        catalogMatches = emptyList()
+        catalogNext = 0
+        mutable.update { it.copy(catalog = emptyList(), catalogTotal = 0, catalogHasMore = false, catalogLabel = null, catalogReady = false, catalogLoading = false) }
+    }
+
+    fun assignIcon(target: IndividualApp, choice: SourceIconChoice, onDone: () -> Unit = {}) {
+        val source = catalogSource ?: return
+        val icon = catalogMatches.getOrNull(choice.index) ?: return
+        if (mutable.value.catalogLoading || mutable.value.progress != null) return
+        mutable.update { it.copy(catalogLoading = true, progress = 0f, progressLabel = L("Assigning icon…")) }
+        viewModelScope.launch {
+            try {
+                val current = mutable.value.style.source
+                val id = current?.id ?: "m${java.util.UUID.randomUUID().toString().replace("-", "")}"
+                val dir = File(setsDir(), id)
+                val result = withContext(Dispatchers.IO) {
+                    IconSetWriter.ensureIndex(dir)
+                    synchronized(source) { IconSetWriter.assign(source, icon, target.app, dir) }
+                }
+                val ref = IconSourceRef(
+                    id = id,
+                    label = current?.label ?: L("Custom icons"),
+                    kind = current?.kind ?: KIND_CUSTOM,
+                    count = result.count,
+                    version = maxOf(System.currentTimeMillis(), (current?.version ?: 0L) + 1),
+                )
+                prepared.clear()
+                edit { copy(source = ref) }
+                mutable.update { state ->
+                    state.copy(
+                        individualApps = null,
+                        catalogLoading = false,
+                        notice = L("Icon assigned to %s").replace("%s", target.app.label),
+                    )
+                }
+                loadIndividualApps()
+                onDone()
+            } catch (t: Throwable) {
+                Log.w(TAG, "manual icon assignment failed", t)
+                mutable.update { it.copy(catalogLoading = false, notice = t.message ?: L("The selected icon could not be used.")) }
+            } finally {
+                mutable.update { it.copy(progress = null) }
+            }
+        }
+    }
+
+    fun resetAssignment(target: IndividualApp) {
+        val current = mutable.value.style.source ?: return
+        if (mutable.value.progress != null) return
+        mutable.update { it.copy(progress = 0f, progressLabel = L("Updating icon source…")) }
+        viewModelScope.launch {
+            try {
+                val dir = File(setsDir(), current.id)
+                val result = withContext(Dispatchers.IO) { IconSetWriter.removeAssignment(target.component, dir) }
+                prepared.clear()
+                if (result.empty && current.kind == KIND_CUSTOM) {
+                    edit { copy(source = null) }
+                    withContext(Dispatchers.IO) { dir.deleteRecursively() }
+                } else {
+                    edit { copy(source = current.copy(count = result.count, version = maxOf(System.currentTimeMillis(), current.version + 1))) }
+                }
+                mutable.update { it.copy(individualApps = null) }
+                loadIndividualApps()
+            } catch (t: Throwable) {
+                Log.w(TAG, "reset icon assignment failed", t)
+                mutable.update { it.copy(notice = t.message ?: L("The selected icon could not be used.")) }
+            } finally {
+                mutable.update { it.copy(progress = null) }
+            }
+        }
+    }
+
+    fun setIndividualCurve(target: IndividualApp, curve: GrayscaleCurve, onDone: () -> Unit) {
+        if (mutable.value.progress != null) return
+        val current = mutable.value.style.source
+        if (current == null && curve.isIdentity) { onDone(); return }
+        mutable.update { it.copy(progress = 0f, progressLabel = L("Saving icon curve…")) }
+        viewModelScope.launch {
+            try {
+                val id = current?.id ?: "m${java.util.UUID.randomUUID().toString().replace("-", "")}"
+                val dir = File(setsDir(), id)
+                val result = withContext(Dispatchers.IO) {
+                    IconSetWriter.ensureIndex(dir)
+                    IconSetWriter.setCurve(target.component, curve, dir)
+                }
+                val next = if (result.empty && (current == null || current.kind == KIND_CUSTOM)) null else IconSourceRef(
+                    id, current?.label ?: L("Custom icons"), current?.kind ?: KIND_CUSTOM, result.count,
+                    maxOf(System.currentTimeMillis(), (current?.version ?: 0L) + 1),
+                )
+                prepared.clear()
+                edit { copy(source = next) }
+                if (next == null) withContext(Dispatchers.IO) { dir.deleteRecursively() }
+                mutable.update { it.copy(individualApps = null) }
+                loadIndividualApps()
+                onDone()
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Log.w(TAG, "save icon curve failed", t)
+                mutable.update { it.copy(notice = t.message ?: L("Could not save the icon curve.")) }
+            } finally {
+                mutable.update { it.copy(progress = null) }
+            }
+        }
+    }
+
+    private fun assignedComponents(id: String?): Map<String, String> = id?.let { setId ->
+        runCatching {
+            val overrides = JSONObject(File(File(setsDir(), setId), IconSetWriter.INDEX).readText()).optJSONObject("overrides")
+            buildMap {
+                overrides?.keys()?.forEach { component ->
+                    val file = overrides.optJSONObject(component)?.optString("f").orEmpty()
+                    if (file.matches(Regex("[0-9]{1,6}"))) put(component, file)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    } ?: emptyMap()
+
+    private fun cachedCatalog(dir: File, label: String): ThemeSource {
+        val index = JSONObject(File(dir, IconSetWriter.INDEX).readText())
+        val entries = index.optJSONArray("icons")
+        val icons = if (entries == null) emptyList() else (0 until entries.length()).mapNotNull { i ->
+            val entry = entries.optJSONObject(i) ?: return@mapNotNull null
+            val file = entry.optString("f")
+            val component = entry.optString("c")
+            if (!file.matches(Regex("[0-9]{1,6}"))) null else SourceIcon(file, component)
+        }.distinctBy { it.id }
+        return object : ThemeSource {
+            override val kind = SourceKind.ICON_PACK
+            override val fileName = label
+            override val suggestedLabel = "$label · ${L("Matched icons only")}"
+            override val author = ""
+            override val description = ""
+            override val icons = icons
+            override val extras = SourceExtras()
+            override fun readBytes(imageId: String): ByteArray? =
+                if (imageId.matches(Regex("[0-9]{1,6}"))) File(dir, "$imageId.png").takeIf(File::isFile)?.readBytes() else null
+            override fun close() = Unit
+        }
+    }
+
+    private fun persist(uri: Uri) {
+        runCatching { app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
+
+    private data class SourceDescriptor(val kind: SourceKind, val uri: String? = null, val path: String? = null) {
+        fun toJson() = JSONObject().put("kind", kind.name).putOpt("uri", uri).putOpt("path", path)
+        suspend fun open(context: android.content.Context): ThemeSource = when (kind) {
+            SourceKind.ICON_PACK -> uri?.let { IconPackSource.open(context, Uri.parse(it)) } ?: IconPackSource.open(context, File(requireNotNull(path)))
+            SourceKind.MTZ -> uri?.let { MtzSource.open(context, Uri.parse(it)) } ?: MtzSource.open(context, File(requireNotNull(path)))
+            SourceKind.ZMTP -> throw IllegalArgumentException("This source is not available for browsing")
+        }
+        companion object {
+            fun fromJson(o: JSONObject) = SourceDescriptor(SourceKind.valueOf(o.getString("kind")), o.optString("uri").ifEmpty { null }, o.optString("path").ifEmpty { null })
+        }
+    }
 
     // ---- Preview ----
 
@@ -252,13 +605,18 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
                 fun prep(s: Sample): IconComposer.Prepared? {
                     val entry = index?.let { it.optString("c:${s.cn.packageName}/${s.cn.className}").ifEmpty { it.optString("p:${s.cn.packageName}") } }
                         ?.takeIf { it.isNotEmpty() }
-                    val key = if (entry != null) "${s.cn}|${st.source!!.id}|${st.forceSeparate}" else "${s.cn}|own|${st.forceSeparate}"
+                    val component = "${s.cn.packageName}/${s.cn.className}"
+                    val curve = GrayscaleCurve.fromJson(index?.optJSONArray("t:$component"))
+                    val key = if (entry != null) "${s.cn}|${st.source!!.id}:${st.source!!.version}|${st.forceSeparate}"
+                        else "${s.cn}|own:${if (curve != null) st.source?.version else 0}|${st.forceSeparate}"
                     return prepared[key] ?: runCatching {
                         val full = entry?.let { BitmapFactory.decodeFile(File(File(setsDir(), st.source!!.id), "${it.substringBefore('|')}.png").path) } ?: s.raw
                         val fg = if (entry == null) s.fg else entry.takeIf { it.endsWith("|fg") }?.let {
                             BitmapFactory.decodeFile(File(File(setsDir(), st.source!!.id), "${it.substringBefore('|')}.fg.png").path)
                         }
-                        IconComposer.prepare(full, fg, ICON_PX, force = st.forceSeparate)
+                        val curved = if (curve != null) IconCurve.apply(full, curve) else full
+                        val curvedFg = if (curve != null && fg != null) IconCurve.apply(fg, curve) else fg
+                        IconComposer.prepare(curved, curvedFg, ICON_PX, force = st.forceSeparate)
                     }.getOrNull()?.also { prepared[key] = it }
                 }
                 val preps = samples.map { it to prep(it) }
@@ -291,6 +649,19 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
             flat.put("c:" + e.getString("c"), if (e.optBoolean("fg")) "$f|fg" else f)
         }
         o.optJSONObject("packages")?.let { p -> p.keys().forEach { k -> val f = p.getString(k); flat.put("p:$k", if (fgOf[f] == true) "$f|fg" else f) } }
+        // Component-specific manual choices always win over automatic source matches.
+        o.optJSONObject("overrides")?.let { overrides ->
+            overrides.keys().forEach { component ->
+                val e = overrides.optJSONObject(component) ?: return@forEach
+                val f = e.optString("f")
+                if (f.matches(Regex("[0-9]{1,6}"))) flat.put("c:$component", if (e.optBoolean("fg")) "$f|fg" else f)
+            }
+        }
+        o.optJSONObject("curves")?.let { curves ->
+            curves.keys().forEach { component ->
+                GrayscaleCurve.fromJson(curves.optJSONArray(component))?.takeUnless { it.isIdentity }?.let { flat.put("t:$component", it.toJson()) }
+            }
+        }
         flat
     }.getOrNull()
 
@@ -402,6 +773,11 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        const val KIND_CUSTOM = "custom"
+        private const val SOURCE_META = "source.json"
+        private const val APP_ICON_PX = 96
+        private const val CATALOG_ICON_PX = 96
+        private const val CATALOG_PAGE = 80
         private const val TAG = "NebulaGlass"
         private const val LAUNCHER = "com.zte.mifavor.launcher"
         private const val ICON_PX = 192

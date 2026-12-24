@@ -25,6 +25,7 @@ class IconPackSource private constructor(
     override val fileName: String,
     override val suggestedLabel: String,
     override val icons: List<SourceIcon>,
+    override val catalogIcons: List<SourceIcon>,
     override val extras: SourceExtras,
 ) : ThemeSource {
     override val kind = SourceKind.ICON_PACK
@@ -76,7 +77,18 @@ class IconPackSource private constructor(
                 val filter = AppFilterParser.parse(xml)
                 require(filter.items.isNotEmpty()) { context.getString(R.string.empty_appfilter) }
 
-                val requested = filter.requestedDrawables.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+                val catalogEntry = entries.firstOrNull { it.endsWith("assets/drawable.xml") }
+                    ?: entries.firstOrNull { it.endsWith("res/xml/drawable.xml") }
+                val catalogNames = catalogEntry
+                    ?.let { entry ->
+                        runCatching {
+                            val data = SourceFiles.read(zip, zip.getEntry(entry), SourceFiles.MAX_TEXT_BYTES)
+                            val catalogXml = if (looksLikeText(data)) data.toString(Charsets.UTF_8)
+                                else ApkFile(file).use { it.transBinaryXml(entry) }.orEmpty()
+                            AppFilterParser.parseDrawableCatalog(catalogXml)
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                val requested = (filter.requestedDrawables + catalogNames).mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
                 val resolved = ResourceTableResolver.resolve(zip, requested)
                 val raster = indexRasterEntries(entries)
                 fun entryFor(drawable: String): String? {
@@ -89,9 +101,11 @@ class IconPackSource private constructor(
                 }.distinct()
                 require(icons.isNotEmpty()) { context.getString(R.string.no_raster_icons) }
 
+                val catalog = (icons + catalogNames.mapNotNull { name -> entryFor(name)?.let { SourceIcon(it, name) } })
+                    .distinctBy { it.id }
                 val label = runCatching { ApkFile(file).use { it.apkMeta.label } }.getOrNull()
                     ?.takeIf(String::isNotBlank) ?: name.substringBeforeLast('.')
-                return IconPackSource(file, deleteOnClose, zip, name, label, icons, extras(context, filter, ::entryFor, entries, zip))
+                return IconPackSource(file, deleteOnClose, zip, name, label, icons, catalog, extras(context, filter, ::entryFor, entries, zip))
             } catch (error: Throwable) {
                 zip.close()
                 throw error
