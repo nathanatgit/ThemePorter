@@ -41,9 +41,21 @@ class GlassText {
     /** Called on the main thread when a new SDF is ready. */
     var onReady: (() -> Unit)? = null
 
+    private class CachedShape(
+        val key: String,
+        val tag: String,
+        val result: TextSdf.Result,
+        val shader: BitmapShader,
+        val height: Float,
+    )
+
     @Volatile private var sdf: TextSdf.Result? = null
     private var sdfShader: BitmapShader? = null
     private var builtKey: String? = null
+    private var builtTag: String? = null
+    var activeShapeHeight: Float = 0f
+        private set
+    private val shapeCache = LinkedHashMap<String, CachedShape>(4, 0.75f, true)
     @Volatile private var pendingKey: String? = null
     private var textSize = 0f
 
@@ -51,6 +63,15 @@ class GlassText {
     private var shader: RuntimeShader? = null
     private var broken = Build.VERSION.SDK_INT < 33
     private var effectKey: List<Any>? = null
+    private var lastSourceRef: java.lang.ref.WeakReference<View>? = null
+    private var lastSourceVersion = OffscreenView.LIVE
+    private var lastDx = Float.NaN
+    private var lastDy = Float.NaN
+    private var lastLeft = Int.MIN_VALUE
+    private var lastTop = Int.MIN_VALUE
+    private var lastW = 0
+    private var lastH = 0
+    private var lastMargin = -1
     private val loc = IntArray(2)
     private val srcLoc = IntArray(2)
 
@@ -129,34 +150,71 @@ class GlassText {
     }
 
     /** Glass in the shape of display digits ([ClockFace]). [path]'s (0,0) is the origin passed to [draw]. */
-    fun setShape(path: android.graphics.Path, key: String, stroke: Float, refraction: Float = 1f) {
+    fun setShape(
+        path: android.graphics.Path,
+        key: String,
+        stroke: Float,
+        refraction: Float = 1f,
+        tag: String = "",
+        height: Float = 0f,
+    ) {
         // Ultra-thin iOS hairline strokes (down to ~5 px) keep proportional bevel & refraction without folding.
         bevelPx = (minOf(8f, stroke * 0.32f) * (0.5f + 0.5f * refraction)).coerceAtLeast(1.5f)
         refractPx = (minOf(28f, stroke * 0.82f) * refraction).coerceAtLeast(2.2f)
         val id = "shape|$key"
-        if (id == builtKey || id == pendingKey) return
+        if (id == builtKey) {
+            if (pendingKey != null) pendingKey = null
+            return
+        }
+        shapeCache[id]?.let { hit ->
+            pendingKey = null
+            sdf = hit.result
+            sdfShader = hit.shader
+            builtKey = hit.key
+            builtTag = hit.tag
+            activeShapeHeight = hit.height
+            effectKey = null
+            return
+        }
+        if (id == pendingKey) return
         pendingKey = id
         val copy = android.graphics.Path(path)
         val range = (max(bevel, refract) * 1.35f + 6f).coerceIn(24f, 72f)
-        val height = android.graphics.RectF().also { copy.computeBounds(it, true) }.height()
-        val supersample = if (height > LARGE_SHAPE_PX) 1 else TextSdf.SUPERSAMPLE
+        val shapeH = android.graphics.RectF().also { copy.computeBounds(it, true) }.height()
+        val logicalH = if (height > 0f) height else shapeH
+        val supersample = if (shapeH > LARGE_SHAPE_PX) 1 else TextSdf.SUPERSAMPLE
         worker.execute {
             if (pendingKey != id) return@execute   // superseded while queued
             val t0 = System.nanoTime()
             val result = try { TextSdf.buildPath(copy, range, supersample) } catch (e: Throwable) { Log.w(TAG, "shape SDF failed", e); null }
             main.post {
-                if (pendingKey != id) { result?.bitmap?.recycle(); return@post }
+                if (pendingKey != id) { return@post }
                 pendingKey = null
-                val old = sdf
-                sdf = result
-                builtKey = id
-                sdfShader = result?.let {
+                val shader = result?.let {
                     BitmapShader(it.bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
                         filterMode = BitmapShader.FILTER_MODE_NEAREST
                     }
                 }
+                sdf = result
+                sdfShader = shader
+                builtKey = id
+                builtTag = tag
+                activeShapeHeight = logicalH
+                if (result != null && shader != null) {
+                    if (tag.isNotEmpty()) {
+                        val it = shapeCache.entries.iterator()
+                        while (it.hasNext()) {
+                            val e = it.next().value
+                            if (e.tag.isNotEmpty() && e.tag != tag) it.remove()
+                        }
+                    }
+                    shapeCache[id] = CachedShape(id, tag, result, shader, logicalH)
+                    while (shapeCache.size > MAX_SHAPE_CACHE) {
+                        val oldest = shapeCache.entries.iterator()
+                        if (oldest.hasNext()) { oldest.next(); oldest.remove() } else break
+                    }
+                }
                 effectKey = null
-                old?.bitmap?.recycle()
                 Log.i(TAG, "shape SDF ${result?.bitmap?.width}x${result?.bitmap?.height} in ${(System.nanoTime() - t0) / 1_000_000}ms")
                 onReady?.invoke()
             }
@@ -165,6 +223,28 @@ class GlassText {
 
     /** True once the field for [key] is the one [draw] would use. */
     fun hasShape(key: String) = builtKey == "shape|$key" && sdf != null
+
+    /**
+     * Reuses an already-baked SDF matching [tag] (same text/font/boldness/width, another height)
+     * so live height animations and first-time settles keep real Liquid Glass via anisotropic
+     * shader scaling instead of dropping to flat vector fallback.
+     */
+    fun bindShapeFallback(tag: String): Boolean {
+        if (tag.isEmpty()) return false
+        if (sdf != null && builtTag == tag && activeShapeHeight > 0f) return true
+        var pick: CachedShape? = null
+        for (e in shapeCache.values) {
+            if (e.tag == tag && e.height > 0f) pick = e
+        }
+        val hit = pick ?: return false
+        sdf = hit.result
+        sdfShader = hit.shader
+        builtKey = hit.key
+        builtTag = hit.tag
+        activeShapeHeight = hit.height
+        effectKey = null
+        return true
+    }
 
     private fun textKey(t: String, paint: Paint) =
         "$t|${paint.textSize}|${paint.typeface?.hashCode()}|${paint.textSkewX}|${paint.letterSpacing}|${paint.fontVariationSettings}"
@@ -213,15 +293,18 @@ class GlassText {
         canvas: Canvas, glass: View, backdrop: View?, originX: Float, baseline: Float,
         /** The area the glyphs may cover, in [glass]'s coordinates; null = the view. May reach past it. */
         area: android.graphics.Rect? = null,
+        /** Live scale applied to the SDF in the shader (1 = baked size; wallpaper stays unstretched 1:1). */
+        scaleX: Float = 1f,
+        scaleY: Float = 1f,
     ): Boolean {
         if (broken || !canvas.isHardwareAccelerated) return false
-        // Never overwrite `node` while another glass surface (e.g. a lock-screen notification card or
-        // long-press menu) is capturing the scene behind itself: let the host draw fast vector glyphs
-        // into that blurred backdrop so `node`'s live display list never tears or flickers!
-        if (GlassRegistry.isCapturing(glass) || BackdropCapture.isActive) return false
         val s = sdf ?: return false
         val bmp = sdfShader ?: return false
         val source = backdrop ?: glass.parent as? View ?: return false
+        // Skip during nested live-view captures to prevent re-entrancy, but allow static OffscreenView
+        // backdrops (e.g. WallpaperBackdrop) so a card capturing the clock behind it never poisons
+        // the clock TextView's own HWUI display list with flat fallback.
+        if (GlassRegistry.isCapturing(glass) || (BackdropCapture.isActive && source !is OffscreenView)) return false
         val left = area?.left ?: 0
         val top = area?.top ?: 0
         val w = area?.width() ?: glass.width
@@ -233,16 +316,24 @@ class GlassText {
             Log.e(TAG, "Text lens AGSL compile failed", e); broken = true; return false
         }
         val margin = (refract + blurRadius * 3f).toInt().coerceAtLeast(8)
-        val offX = originX - left - s.originX
-        val offY = baseline - top - s.originY
-        val key = listOf(s, offX, offY, w, h, margin, bevel, refract, blurRadius, dispersion,
+        val sx = scaleX.coerceIn(0.2f, 5f)
+        val sy = scaleY.coerceIn(0.2f, 5f)
+        val offX = originX - left - s.originX * sx
+        val offY = baseline - top - s.originY * sy
+        val sdfScaleX = s.scale / sx
+        val sdfScaleY = s.scale / sy
+        val invScaleX = 1f / sx
+        val invScaleY = 1f / sy
+        val key = listOf(s, offX, offY, sdfScaleX, sdfScaleY, w, h, margin, bevel, refract, blurRadius, dispersion,
             specStrength, innerShadow, saturation, tint, edgeColor, glowColor, dim, lightX, lightY)
-        if (key != effectKey) {
+        val effectDirty = key != effectKey
+        if (effectDirty) {
             try {
                 sh.setInputShader("sdfTex", bmp)
                 sh.setFloatUniform("sdfSize", s.bitmap.width.toFloat(), s.bitmap.height.toFloat())
                 sh.setFloatUniform("sdfOffset", offX, offY)
-                sh.setFloatUniform("sdfScale", s.scale.toFloat())
+                sh.setFloatUniform("sdfScale", sdfScaleX, sdfScaleY)
+                sh.setFloatUniform("sdfInvScale", invScaleX, invScaleY)
                 sh.setFloatUniform("sdfRange", s.range)
                 sh.setFloatUniform("margin", margin.toFloat())
                 sh.setFloatUniform("viewSize", w.toFloat(), h.toFloat())
@@ -275,13 +366,29 @@ class GlassText {
         source.getLocationOnScreen(srcLoc)
         val dx = (loc[0] - srcLoc[0] + left).toFloat()
         val dy = (loc[1] - srcLoc[1] + top).toFloat()
-        node.setPosition(left - margin, top - margin, left + w + margin, top + h + margin)
-        val rc = node.beginRecording(w + 2 * margin, h + 2 * margin)
-        try {
-            rc.translate(margin - dx, margin - dy)
-            GlassRegistry.capture(glass) { capture.draw(rc, source, glass) }
-        } finally {
-            node.endRecording()
+        val srcVer = (source as? OffscreenView)?.contentVersion ?: OffscreenView.LIVE
+        val canReuse = !effectDirty &&
+            srcVer != OffscreenView.LIVE &&
+            srcVer == lastSourceVersion &&
+            lastSourceRef?.get() === source &&
+            dx == lastDx && dy == lastDy &&
+            left == lastLeft && top == lastTop &&
+            w == lastW && h == lastH && margin == lastMargin &&
+            node.hasDisplayList()
+        if (!canReuse) {
+            node.setPosition(left - margin, top - margin, left + w + margin, top + h + margin)
+            val rc = node.beginRecording(w + 2 * margin, h + 2 * margin)
+            try {
+                rc.translate(margin - dx, margin - dy)
+                GlassRegistry.capture(glass) { capture.draw(rc, source, glass) }
+            } finally {
+                node.endRecording()
+            }
+            if (lastSourceRef?.get() !== source) lastSourceRef = java.lang.ref.WeakReference(source)
+            lastSourceVersion = srcVer
+            lastDx = dx; lastDy = dy
+            lastLeft = left; lastTop = top
+            lastW = w; lastH = h; lastMargin = margin
         }
         canvas.drawRenderNode(node)
         return true
@@ -290,18 +397,25 @@ class GlassText {
     fun release() {
         pendingKey = null
         builtKey = null
+        builtTag = null
+        activeShapeHeight = 0f
+        shapeCache.clear()
         node.discardDisplayList()
         capture.release()
-        sdf?.bitmap?.recycle()
         sdf = null
         sdfShader = null
         effectKey = null
+        lastSourceRef = null
+        lastSourceVersion = OffscreenView.LIVE
+        lastDx = Float.NaN
+        lastDy = Float.NaN
     }
 
     private val capture = BackdropCapture()
 
     companion object {
         private const val TAG = "NebulaGlass"
+        private const val MAX_SHAPE_CACHE = 3
         private const val LARGE_SHAPE_PX = 420f
         private const val SMALL_TEXT_PX = 48f
         private const val DISPLAY_TEXT_PX = 140f
@@ -320,7 +434,8 @@ class GlassText {
             uniform shader sdfTex;
             uniform float2 sdfSize;
             uniform float2 sdfOffset;
-            uniform float  sdfScale;
+            uniform float2 sdfScale;
+            uniform float2 sdfInvScale;
             uniform float  sdfRange;
             uniform float  margin;
             uniform float2 viewSize;
@@ -367,10 +482,9 @@ class GlassText {
             half4 main(float2 coord) {
                 float2 p = coord - float2(margin, margin);
                 float d = sceneSDF(p);
-
-                // 距离场已是亚像素精度，1px 斜坡即可，不必像圆角矩形那样羽化 1.5px
-                float cov = clamp(0.5 - d, 0.0, 1.0);
-                if (cov <= 0.004) {
+                float scaleLo = min(sdfInvScale.x, sdfInvScale.y);
+                float scaleHi = max(sdfInvScale.x, sdfInvScale.y);
+                if (d > 0.5 * scaleHi + 0.5) {
                     return half4(0.0);
                 }
 
@@ -379,13 +493,22 @@ class GlassText {
                     sceneSDF(p + float2(0.0, 1.0)) - sceneSDF(p - float2(0.0, 1.0))
                 );
                 float nLen = length(n);
+                float gradLen = clamp(nLen * 0.5, scaleLo, scaleHi);
+                float dPx = d / gradLen;
+
+                // 距离场已是亚像素精度，1px 斜坡即可，不必像圆角矩形那样羽化 1.5px
+                float cov = clamp(0.5 - dPx, 0.0, 1.0);
+                if (cov <= 0.004) {
+                    return half4(0.0);
+                }
+
                 if (nLen > 0.0001) {
                     n = n / nLen;
                 } else {
                     n = float2(0.0, -1.0);
                 }
 
-                float t = clamp(-d / max(bevel, 1.0), 0.0, 1.0);
+                float t = clamp(-dPx / max(bevel, 1.0), 0.0, 1.0);
                 float edge = 1.0 - t;
                 float slope = edge * edge;
 
@@ -431,7 +554,7 @@ class GlassText {
                 float lobeF = pow(facingPos, 3.6);
                 float lobeB = pow(facingNeg, 3.6);
                 float bandW = (glowColored > 0.5) ? clamp(bevel * 0.85, 5.0, 18.0) : clamp(bevel * 0.3, 2.0, 9.0);
-                float rim = clamp(1.0 - (-d - 0.5) / bandW, 0.0, 1.0) * cov;
+                float rim = clamp(1.0 - (-dPx - 0.5) / bandW, 0.0, 1.0) * cov;
                 if (glowColored > 0.5) {
                     float gAmt = clamp(rim * (0.62 * lobeF + 0.30 * lobeB + 0.12) * specStrength * 0.55, 0.0, 0.85);
                     col = mix(col, glowColor, gAmt) + glowColor * (gAmt * 0.16);
@@ -439,7 +562,7 @@ class GlassText {
                     col += glowColor * (rim * (0.55 * lobeF + 0.22 * lobeB) * specStrength);
                 }
                 float hairW = (edgeColored > 0.5) ? 2.4 : 1.5;
-                float hair = clamp(1.0 - abs(d + 1.0) / hairW, 0.0, 1.0);
+                float hair = clamp(1.0 - abs(dPx + 1.0) / hairW, 0.0, 1.0);
                 if (edgeColored > 0.5) {
                     float eAmt = clamp(hair * (0.78 * (lobeF + lobeB) + 0.34) * specStrength * 0.65, 0.0, 0.95);
                     col = mix(col, edgeColor, eAmt) + edgeColor * (eAmt * 0.18);
@@ -448,7 +571,7 @@ class GlassText {
                 }
 
                 float shadowW = clamp(bevel, 4.0, 28.0);
-                float shadowBand = pow(clamp(1.0 + d / shadowW, 0.0, 1.0), 1.5);
+                float shadowBand = pow(clamp(1.0 + dPx / shadowW, 0.0, 1.0), 1.5);
                 float ish = shadowBand * facingNeg * innerShadow;
                 col = col * (1.0 - 0.45 * ish);
 

@@ -109,6 +109,27 @@ class SystemUiPanels : IXposedHookLoadPackage {
                     if (p.thisObject is android.view.ViewGroup) try { updateBlursUnder(p.thisObject as View, false) } catch (t: Throwable) { Log.e(TAG, "blur alpha", t) }
                 }
             })
+            XposedHelpers.findAndHookMethod(android.view.ViewGroup::class.java, "dispatchTouchEvent", android.view.MotionEvent::class.java, object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) {
+                    if (windowsOpen.values.none { it }) return
+                    try {
+                        val v = p.thisObject as View
+                        val match = v === volumeHost?.get() || v === assistHost?.get() || panelRoots[v] == true ||
+                            (v.parent !is View && (v.javaClass.simpleName == SHADE_WINDOW || v.javaClass.simpleName == CC_WINDOW))
+                        if (!match) return
+                        val ev = p.args[0] as? android.view.MotionEvent ?: return
+                        panelMotionAt = SystemClock.uptimeMillis()
+                        when (ev.actionMasked) {
+                            android.view.MotionEvent.ACTION_DOWN,
+                            android.view.MotionEvent.ACTION_MOVE,
+                            android.view.MotionEvent.ACTION_POINTER_DOWN,
+                            android.view.MotionEvent.ACTION_POINTER_UP -> panelTouchDown = true
+                            android.view.MotionEvent.ACTION_UP,
+                            android.view.MotionEvent.ACTION_CANCEL -> panelTouchDown = false
+                        }
+                    } catch (_: Throwable) {}
+                }
+            })
             // Same for the control centre's tile and media-button icons: drawn into a layer that is composited
             // as white (keeps each icon's shape and alpha). Sliders and album art are not tile / small icons.
             // Icons take light or dark ink, whichever reads better on what is behind them ([lightInk]).
@@ -270,8 +291,11 @@ class SystemUiPanels : IXposedHookLoadPackage {
         } catch (t: Throwable) { Log.w(TAG, "group header hook", t) }
     }
 
+    private val notifViews = WeakHashMap<View, Boolean>()
+
     private fun drawNotificationBackground(v: View, c: Canvas, f: NotifFields): Boolean {
         if (!PANEL_SKIN_DRAW) return false
+        notifViews[v] = true
         val surface = cardSurface(Surface.NOTIFICATION, v)
         val st = withCardCorner(GlassSettings[surface, isNight(v)], surface)
         if (!st.enabled || GlassAccessibility.reducedTransparency(v.context)) { dropBlur(v); matchRowShadow(v, false); return false }
@@ -367,6 +391,20 @@ class SystemUiPanels : IXposedHookLoadPackage {
         if (surface == Surface.NOTIFICATION && !shadeOpen()) st.copy(cornerDp = GlassSettings.config.shapes.headsUpCorner) else st
 
     private val blurSeen = HashSet<String>()
+    private val panelLayerIds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val redrawScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun layerIdOf(sc: android.view.SurfaceControl): Int = try {
+        XposedHelpers.callMethod(sc, "getLayerId") as Int
+    } catch (_: Throwable) { -1 }
+
+    private fun scheduleCardRedraw() {
+        if (!redrawScheduled.compareAndSet(false, true)) return
+        main.post {
+            redrawScheduled.set(false)
+            try { redrawCards() } catch (t: Throwable) { Log.e(TAG, "panel redraw", t) }
+        }
+    }
 
     /** Scale the window blur and wash behind the shade and control centre. */
     private fun hookPanelBlur() {
@@ -385,16 +423,34 @@ class SystemUiPanels : IXposedHookLoadPackage {
                                 "NotificationShade" in name -> Surface.NOTIFICATION
                                 else -> return
                             }
-                            val st = GlassSettings[surface]
+                            val st = GlassSettings[surface, HookContext.application()]
                             val radius = p.args[1] as Int
                             val argb = p.args[2] as Int
-                            if (openRadius.put(surface, radius) != radius) panelMotionAt = SystemClock.uptimeMillis()
                             val key = surface.key
                             if (blurSeen.add(key)) Log.i(TAG, "panel blur ${surface.key} radius=$radius argb=#${Integer.toHexString(argb)}")
                             val t = p.thisObject as android.view.SurfaceControl.Transaction
                             val window = p.args[0] as android.view.SurfaceControl
-                            panelSurfaces[if (surface == Surface.CONTROL_CENTER) CC_WINDOW else SHADE_WINDOW] = window
-                            setWindowOpen(if (surface == Surface.CONTROL_CENTER) CC_WINDOW else SHADE_WINDOW, radius > 0 || (argb ushr 24) > 0)
+                            val winName = if (surface == Surface.CONTROL_CENTER) CC_WINDOW else SHADE_WINDOW
+                            val layerId = layerIdOf(window)
+                            val trackedSurface = panelSurfaces[winName]
+                            val trackedId = panelLayerIds[winName]
+                            // Ignore a teardown radius=0 transaction from a replaced surface while a newer layer is active.
+                            if (radius <= 0 && layerId >= 0 && trackedId != null && trackedId != layerId && trackedSurface?.isValid == true) {
+                                return
+                            }
+                            val prevRadius = openRadius.put(surface, radius)
+                            if (prevRadius != radius) panelMotionAt = SystemClock.uptimeMillis()
+                            panelSurfaces[winName] = window
+                            if (layerId >= 0) panelLayerIds[winName] = layerId
+                            // Nubia drives radius from 0 (closed) to ~150 (open); argb's alpha can remain non-zero at radius 0.
+                            setWindowOpen(winName, radius > 0)
+                            if (radius > 0) {
+                                if (!captureActive) captureBehindPanels()
+                                if (prevRadius != radius) {
+                                    if (panelCapture != null) scheduleCardRedraw()
+                                    scheduleInkSettle()
+                                }
+                            }
                             if (!st.enabled) {
                                 dim.set(t, window, surface, 0f)
                                 return
@@ -624,7 +680,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
             surface == Surface.NOTIFICATION && !shadeOpen() -> Looks.headsUpBody(st, night)
             else -> Looks.panelBody(surface, st, night, active)
         }
-        if (surface == Surface.NOTIFICATION || surface == Surface.CONTROL_CENTER) noteGlassArea(host, r, surface, body, active != null)
+        if ((surface == Surface.NOTIFICATION && shadeOpen()) || surface == Surface.CONTROL_CENTER) {
+            noteGlassArea(host, r, surface, body, active != null)
+        }
         if (surface == Surface.LOCK_CARD && withBlur && drawLockCardLens(host, c, r, radii, st, body, dp)) {
             return
         }
@@ -670,14 +728,29 @@ class SystemUiPanels : IXposedHookLoadPackage {
     @android.annotation.SuppressLint("ViewConstructor")
     private class PanelBackdrop(ctx: android.content.Context) : OffscreenView(ctx) {
         var veil = 0
+            set(value) { if (field != value) { field = value; bumpVersion() } }
         private val paint = android.graphics.Paint()
 
         var capture: android.graphics.Bitmap? = null
+            set(value) { if (field !== value) { field = value; bumpVersion() } }
         var blur: PanelBlur? = null
+            set(value) { if (field !== value) { field = value; bumpVersion() } }
+
+        override val contentVersion: Long
+            get() {
+                val b = blur
+                val inner = if (capture != null && b != null && b.w > 0 && b.node.hasDisplayList()) {
+                    b.version
+                } else {
+                    WallpaperBackdrop.sharedBlurred(context).contentVersion
+                }
+                if (inner == LIVE) return LIVE
+                return (currentVersion * 1000003L) xor inner
+            }
 
         override fun onDraw(c: Canvas) {
             val b = blur
-            if (capture != null && b != null && b.w > 0 && c.isHardwareAccelerated) {
+            if (capture != null && b != null && b.w > 0 && b.node.hasDisplayList() && c.isHardwareAccelerated) {
                 val save = c.save()
                 c.scale(width / b.w.toFloat(), height / b.h.toFloat())
                 c.drawRenderNode(b.node)
@@ -973,10 +1046,10 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
     /**
      * Blur under the volume flyout. Unlike the control centre's tiles there is no window blur behind it, so the lens
-     * carries all of it: Nubia's full panel radius, scaled by the control centre look's Blur.
+     * carries all of it: Nubia's full panel radius, scaled by the volume look's Blur.
      */
-    private fun volumeBlurPx(): Float =
-        Looks.NUBIA_BLUR_PX * GlassSettings[Surface.VOLUME].blur / 100f
+    private fun volumeBlurPx(st: GlassStyle): Float =
+        Looks.NUBIA_BLUR_PX * st.blur / 100f
 
     private fun drawVolumeLens(host: View, c: Canvas, i: Int, r: RectF, corner: Float, st: GlassStyle, body: Int, dp: Float, night: Boolean): Boolean {
         val root = host.rootView ?: return false
@@ -988,9 +1061,12 @@ class SystemUiPanels : IXposedHookLoadPackage {
         // The capture is display-sized; the backdrop is laid out to the display so the lens maps screen to capture.
         val dm = android.util.DisplayMetrics()
         @Suppress("DEPRECATION") (host.display ?: return false).getRealMetrics(dm)
+        val cap = panelCapture?.takeIf { !it.isRecycled }
+        val blur = panelBlurFor(Surface.VOLUME)
+        if (cap != null) blur.update(cap, volumeBlurPx(st) * CAPTURE_SCALE)
         back.layoutTo(dm.widthPixels, dm.heightPixels)
-        back.capture = panelCapture
-        back.blur = panelBlur
+        back.capture = cap
+        back.blur = blur
         back.veil = Looks.volumeVeil(st, night)
         val lens = volumeLenses[i] ?: Looks.base(Surface.CONTROL_CENTER, host.context, night).also { volumeLenses[i] = it }
         Looks.style(lens, Surface.CONTROL_CENTER, dp, corner, night = night, preBlurred = true, st = st)
@@ -1008,11 +1084,30 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private val panelSurfaces = java.util.concurrent.ConcurrentHashMap<String, android.view.SurfaceControl>()
     /** The display under the open panels, shrunk and blurred once; null while closed or when capture failed. */
     @Volatile private var panelCapture: android.graphics.Bitmap? = null
-    @Volatile private var captureGen = 0
+    private val captureGen = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var captureActive = false
     private var captureFailed = false
-    /** Last time a panel window's blur moved (opening, closing, a drag): capture at full rate around it. */
+    /** Last time a panel window's blur moved or was touched: capture at the screen refresh rate for 5 s. */
     @Volatile private var panelMotionAt = 0L
+    @Volatile private var panelTouchDown = false
+    private var frameIntervalAt = 0L
+    private var cachedFrameIntervalMs = CAPTURE_INTERVAL_MS
     private val captureExec = dev.nebula.glass.Workers.serial("NebulaCapture")
+
+    /** Current display frame interval in ms (tracks 60 / 90 / 120 / 144 Hz refresh rate settings), cached for 2 s. */
+    private fun screenFrameIntervalMs(): Long {
+        val now = SystemClock.uptimeMillis()
+        if (now - frameIntervalAt > REFRESH_POLL_MS) {
+            frameIntervalAt = now
+            val hz = try {
+                val app = HookContext.application()
+                val dm = app?.getSystemService(android.hardware.display.DisplayManager::class.java)
+                dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate?.takeIf { it >= 30f } ?: 60f
+            } catch (_: Throwable) { 60f }
+            cachedFrameIntervalMs = Math.round(1000f / hz).toLong().coerceIn(6L, 33L)
+        }
+        return cachedFrameIntervalMs
+    }
 
     /**
      * While a panel is open, keep capturing the display without the panel windows (SystemUI may, it takes the
@@ -1020,20 +1115,32 @@ class SystemUiPanels : IXposedHookLoadPackage {
      * lock screen. One capture at a time, off the main thread, aiming at [CAPTURE_INTERVAL_MS] (60 Hz) while a panel
      * moves and [CAPTURE_IDLE_INTERVAL_MS] while it is still: the next one
      * starts only after the last was delivered, so a slow frame lowers the rate instead of queueing work. Each capture
-     * is quarter size and blurred once on the CPU, so no card runs a GPU blur.
+     * is quarter size and blurred once on the GPU, so no card runs a GPU blur.
      */
     private fun captureBehindPanels() {
         if (captureFailed) return
-        val gen = ++captureGen
+        val gen = captureGen.incrementAndGet()
+        captureActive = true
         // Let the window manager settle the panel's first frame before capturing under it.
         main.postDelayed({ captureLoop(gen) }, CAPTURE_DELAY_MS)
     }
 
+    @Volatile private var screenInteractive = true
+
     private fun captureLoop(gen: Int) {
-        if (gen != captureGen || captureFailed || windowsOpen.values.none { it }) return
+        if (gen != captureGen.get() || captureFailed || !screenInteractive || windowsOpen.values.none { it }) {
+            if (gen == captureGen.get()) captureActive = false
+            return
+        }
         val excludes = panelSurfaces.values.filter { it.isValid }.toTypedArray()
-        if (excludes.isEmpty()) return
+        if (excludes.isEmpty()) {
+            // SurfaceControls may be transiently invalid while a panel window recreates; retry while open.
+            main.postDelayed({ captureLoop(gen) }, CAPTURE_DELAY_MS)
+            return
+        }
         val started = SystemClock.uptimeMillis()
+        val inMotion = panelTouchDown || (started - panelMotionAt < CAPTURE_MOTION_HOLD_MS)
+        val lumaGap = if (inMotion || inkRefreshPending) LUMA_INTERVAL_MS else LUMA_IDLE_INTERVAL_MS
         captureExec.execute {
             val t0 = SystemClock.elapsedRealtimeNanos()
             val out = try { captureDisplay(excludes) } catch (t: Throwable) {
@@ -1042,28 +1149,43 @@ class SystemUiPanels : IXposedHookLoadPackage {
                 null
             }
             noteCaptureTime((SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000f)
-            val luma = if (out != null && started - lumaAt >= LUMA_INTERVAL_MS) { lumaAt = started; measureLuma(excludes) } else null
+            val luma = if (out != null && started - lumaAt >= lumaGap) { lumaAt = started; measureLuma(excludes) } else null
             main.post {
-                if (luma != null && gen == captureGen) setBackLuma(luma)
-                if (gen != captureGen || windowsOpen.values.none { it }) return@post
+                if (luma != null && gen == captureGen.get()) setBackLuma(luma)
+                if (gen != captureGen.get() || !screenInteractive || windowsOpen.values.none { it }) {
+                    if (gen == captureGen.get()) captureActive = false
+                    return@post
+                }
                 // Never recycled here: the render thread may still draw the previous capture; the GC frees it.
                 panelCapture = out
                 if (out != null) {
-                    // Exactly the open window's own blur, so cards and tiles match the panel background around them.
-                    val volumeOnly = (windowsOpen[VOLUME_WINDOW] == true || windowsOpen[ASSIST_WINDOW] == true) &&
-                        windowsOpen[CC_WINDOW] != true && windowsOpen[SHADE_WINDOW] != true
-                    val px = if (volumeOnly) volumeBlurPx() else {
-                        val s = if (windowOpen(CC_WINDOW)) Surface.CONTROL_CENTER else Surface.NOTIFICATION
-                        cardBlurPx(s, GlassSettings[s])
+                    // Each open panel surface keeps its own blurred RenderNode so control-centre / shade / volume
+                    // radii never leak into each other (e.g. a closed or unseen control centre zeroing shade cards).
+                    val appCtx = HookContext.application()
+                    val shadeOpen = windowsOpen[SHADE_WINDOW] == true
+                    val ccOpen = windowsOpen[CC_WINDOW] == true
+                    val volOpen = windowsOpen[VOLUME_WINDOW] == true
+                    val assistOpen = windowsOpen[ASSIST_WINDOW] == true
+                    if (shadeOpen) {
+                        val st = GlassSettings[Surface.NOTIFICATION, appCtx]
+                        panelBlurFor(Surface.NOTIFICATION).update(out, cardBlurPx(Surface.NOTIFICATION, st) * CAPTURE_SCALE)
                     }
-                    panelBlur.update(out, px * CAPTURE_SCALE)
-                    redrawCards()
-                    volumeHost?.get()?.invalidate()
-                    assistHost?.get()?.invalidate()
+                    if (ccOpen) {
+                        val st = GlassSettings[Surface.CONTROL_CENTER, appCtx]
+                        panelBlurFor(Surface.CONTROL_CENTER).update(out, cardBlurPx(Surface.CONTROL_CENTER, st) * CAPTURE_SCALE)
+                    }
+                    if (volOpen || assistOpen) {
+                        val st = GlassSettings[Surface.VOLUME, appCtx]
+                        panelBlurFor(Surface.VOLUME).update(out, volumeBlurPx(st) * CAPTURE_SCALE)
+                    }
+                    if (shadeOpen || ccOpen) redrawOpenPanelCards(shadeOpen, ccOpen)
+                    if (volOpen) volumeHost?.get()?.invalidate()
+                    if (assistOpen) assistHost?.get()?.invalidate()
                 }
-                // Still panel: what is behind it rarely changes (the user cannot touch it), so a few captures a
-                // second keep video or animations behind in step at a fraction of the cost.
-                val interval = if (started - panelMotionAt < CAPTURE_MOTION_HOLD_MS) CAPTURE_INTERVAL_MS else CAPTURE_IDLE_INTERVAL_MS
+                // Touch / motion: target the current screen refresh rate for up to 5 s after touch stops so
+                // animations play out at full framerate; once idle, drop to 10 Hz for live background video.
+                val highRate = panelTouchDown || (started - panelMotionAt < CAPTURE_MOTION_HOLD_MS)
+                val interval = if (highRate) screenFrameIntervalMs() else CAPTURE_IDLE_INTERVAL_MS
                 val wait = (interval - (SystemClock.uptimeMillis() - started)).coerceAtLeast(0L)
                 main.postDelayed({ captureLoop(gen) }, wait)
             }
@@ -1121,33 +1243,61 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
     /**
      * The latest capture in a render node that blurs it on the GPU once (at capture size, so the blur is small),
-     * shared by every card's lens backdrop. Main thread.
+     * shared by every card's lens backdrop of the same panel surface. Main thread.
      */
-    private class PanelBlur {
-        val node = android.graphics.RenderNode("nebulaPanelCapture")
+    private class PanelBlur(name: String) {
+        val node = android.graphics.RenderNode(name)
         var w = 0
         var h = 0
+        var version = 1L
+            private set
+        private var bitmap: android.graphics.Bitmap? = null
         private var radius = -1f
 
         fun update(b: android.graphics.Bitmap, radiusPx: Float) {
-            w = b.width; h = b.height
-            node.setPosition(0, 0, w, h)
-            val c = node.beginRecording(w, h)
-            try { c.drawBitmap(b, 0f, 0f, null) } finally { node.endRecording() }
-            if (radiusPx != radius) {
-                radius = radiusPx
-                node.setRenderEffect(if (radiusPx > 0.5f)
-                    android.graphics.RenderEffect.createBlurEffect(radiusPx, radiusPx, android.graphics.Shader.TileMode.CLAMP) else null)
+            val r = radiusPx.coerceAtLeast(0f)
+            var changed = false
+            if (b !== bitmap || w != b.width || h != b.height || !node.hasDisplayList()) {
+                bitmap = b
+                w = b.width
+                h = b.height
+                node.setPosition(0, 0, w, h)
+                val c = node.beginRecording(w, h)
+                try { c.drawBitmap(b, 0f, 0f, null) } finally { node.endRecording() }
+                changed = true
             }
+            if (r != radius) {
+                radius = r
+                node.setRenderEffect(if (r > 0.1f)
+                    android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP) else null)
+                changed = true
+            }
+            if (changed) version++
+        }
+
+        fun clear() {
+            bitmap = null
+            w = 0
+            h = 0
+            radius = -1f
+            version++
+            node.setRenderEffect(null)
+            node.discardDisplayList()
         }
     }
 
-    private val panelBlur = PanelBlur()
+    private val panelBlurs = java.util.EnumMap<Surface, PanelBlur>(Surface::class.java)
+
+    private fun panelBlurFor(s: Surface): PanelBlur =
+        panelBlurs.getOrPut(s) { PanelBlur("nebulaPanelCapture_${s.key}") }
 
     // ---- Text and icon colour by contrast with what is really behind them ----
 
     /** Relative luminance (linear, 0..1) of what is behind the panels, at [LUMA_SCALE] of the display. */
     private class LumaMap(val w: Int, val h: Int, val l: FloatArray) {
+        val displayW: Float get() = w / LUMA_SCALE
+        val displayH: Float get() = h / LUMA_SCALE
+
         /** Mean over the screen rect, in display px. */
         fun mean(left: Float, top: Float, right: Float, bottom: Float): Float {
             val x0 = (left * LUMA_SCALE).toInt().coerceIn(0, w - 1)
@@ -1169,6 +1319,49 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
     @Volatile private var backLuma: LumaMap? = null
     @Volatile private var lumaAt = 0L
+    @Volatile private var inkRefreshPending = false
+    private var inkTraceAt = 0L
+    private var inkTraceOn = false
+
+    /** `adb shell setprop debug.nebula.inktrace 1` logs panel foreground ink decisions (re-read every 2 s). */
+    private fun inkTrace(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (now - inkTraceAt > 2000) {
+            inkTraceAt = now
+            inkTraceOn = try { XposedHelpers.callStaticMethod(Class.forName("android.os.SystemProperties"), "getBoolean", "debug.nebula.inktrace", false) == true } catch (_: Throwable) { false }
+        }
+        return inkTraceOn
+    }
+
+    private inline fun inkTraceLog(what: () -> String) {
+        if (inkTrace()) Log.i(TAG, "inktrace ${SystemClock.uptimeMillis()} ${what()}")
+    }
+
+    private val inkSettleCheck = Runnable {
+        if (windowsOpen[SHADE_WINDOW] != true && windowsOpen[CC_WINDOW] != true) return@Runnable
+        panelLumaCache.clear()
+        val roots = activePanelRoots().filter { it.isShown }
+        inkTraceLog { "settleCheck roots=${roots.size} backLuma=${backLuma != null}" }
+        try {
+            for (r in roots) redrawContent(r, progress = true)
+        } catch (t: Throwable) {
+            Log.e(TAG, "ink settle redraw", t)
+        }
+    }
+
+    private fun scheduleInkSettle() {
+        main.removeCallbacks(inkSettleCheck)
+        main.postDelayed(inkSettleCheck, INK_SETTLE_DELAY_MS)
+    }
+
+    private fun activePanelRoots(): Set<View> {
+        val out = HashSet<View>()
+        for (r in panelRoots.keys) if (r.isAttachedToWindow) out.add(r)
+        for (h in hostsByDrawable) if (h.isAttachedToWindow) out.add(h.rootView)
+        for (h in notifViews.keys) if (h.isAttachedToWindow) out.add(h.rootView)
+        for (h in glassAreas.keys) if (h.isAttachedToWindow) out.add(h.rootView)
+        return out
+    }
 
     private val linear = FloatArray(256) { i ->
         val v = i / 255.0
@@ -1194,10 +1387,15 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
     /** New luminance under the panels: text and icons whose best colour may have changed are redrawn. Main thread. */
     private fun setBackLuma(m: LumaMap) {
-        val changed = m.differs(backLuma)
+        val force = inkRefreshPending
+        val changed = force || m.differs(backLuma)
         backLuma = m
+        panelLumaCache.clear()
         if (!changed) return
-        for (root in panelRoots.keys.toList()) if (root.isAttachedToWindow && root.isShown) redrawContent(root, progress = true)
+        inkRefreshPending = false
+        val roots = activePanelRoots().filter { it.isShown }
+        inkTraceLog { "setBackLuma force=$force roots=${roots.size}" }
+        for (root in roots) redrawContent(root, progress = true)
     }
 
     /** Where a card or tile's glass is (host-local rect), its glass body, and whether it is an on-state tile. */
@@ -1231,12 +1429,13 @@ class SystemUiPanels : IXposedHookLoadPackage {
         return if (want) whiteInk else darkInk
     }
 
-    /** The smallest card / tile glass under the screen point, or null over the panel's own background. */
-    private fun glassAreaAt(x: Float, y: Float): GlassArea? {
+    /** The smallest visible card / tile glass under the screen point in [root], or null over the panel's own background. */
+    private fun glassAreaAt(root: View?, x: Float, y: Float): GlassArea? {
         var best: GlassArea? = null
         var bestSize = Float.MAX_VALUE
         for ((host, a) in glassAreas) {
-            if (!host.isAttachedToWindow || !host.isShown) continue
+            if (root != null && host.rootView !== root) continue
+            if (!host.isAttachedToWindow || !host.isShown || effectiveAlpha(host) <= 0.05f) continue
             host.getLocationOnScreen(areaAt)
             val l = areaAt[0] + a.r.left; val t = areaAt[1] + a.r.top
             if (x < l || y < t || x > l + a.r.width() || y > t + a.r.height()) continue
@@ -1248,14 +1447,15 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
     /**
      * Whether light ink reads better than dark at [v], from the luminance of what is behind it after the panel's
-     * dim and, on a card or tile, its glass body. Null when unknown (no capture yet) or on an on-state tile, whose
-     * solid fill keeps Nubia's own colours. A little hysteresis keeps text from flickering on busy backdrops.
+     * settled dim and, on a card or tile, its glass body. Null when unknown (no capture yet) or on an on-state tile,
+     * whose solid fill keeps Nubia's own colours. A little hysteresis keeps text from flickering on busy backdrops.
      */
     private fun lightInk(v: View): Boolean? {
         val map = backLuma ?: return null
         if (v.width <= 0 || v.height <= 0) return null
         v.getLocationOnScreen(inkAt)
-        val area = glassAreaAt(inkAt[0] + v.width / 2f, inkAt[1] + v.height / 2f)
+        val root = v.rootView
+        val area = glassAreaAt(root, inkAt[0] + v.width / 2f, inkAt[1] + v.height / 2f)
         if (area?.active == true) return null
         val night = isNight(v)
         val volume = area?.surface == Surface.VOLUME || (area == null && inVolume(v))
@@ -1277,14 +1477,15 @@ class SystemUiPanels : IXposedHookLoadPackage {
                 l = a * Color.luminance(area.body or 0xFF000000.toInt()) + (1f - a) * l
             }
         } else if (area == null) {
-            l *= 1f - windowScrim(surface, st)
+            l *= 1f - settledWindowScrim(surface, st)
         } else {
             // One ink for every card / tile of the panel: deciding per view under each card gave white text on some
-            // cards and black on the next (user report). What is behind all of them, weighted by size, decides.
-            l = panelCardLuma(map, area.surface) ?: l
-            l *= 1f - cardScrim(surface, st)
-            val a = Color.alpha(area.body) / 255f
-            l = a * Color.luminance(area.body or 0xFF000000.toInt()) + (1f - a) * l
+            // cards and black on the next (user report). What is behind all of them, weighted by visible area, decides.
+            val rawL = panelCardLuma(map, area.surface, root) ?: map.mean(0f, 0f, map.displayW, map.displayH)
+            val scrim = settledCardScrim(surface, st)
+            val body = Looks.panelBody(surface, st, night, null)
+            val a = Color.alpha(body) / 255f
+            l = a * Color.luminance(body or 0xFF000000.toInt()) + (1f - a) * (rawL * (1f - scrim))
             val prev = panelInk[area.surface]
             val light = when (prev) {
                 true -> l < INK_EDGE * INK_HYSTERESIS
@@ -1292,6 +1493,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
                 null -> l < INK_EDGE
             }
             panelInk[area.surface] = light
+            if (prev != light) {
+                inkTraceLog { "panelInk ${area.surface.key} $prev->$light rawL=%.3f scrim=%.2f l=%.3f openR=${openRadius[surface]}".format(rawL, scrim, l) }
+            }
             // Each view applies the ink when it draws: after a flip (swiping to the control centre and back moves
             // the cards over a different backdrop) the views not drawn since kept the old ink, so cards disagreed
             // until a refresh (user report). Redraw the whole panel's text on a change.
@@ -1311,8 +1515,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun redrawPanelInk(s: Surface) {
         // From the window root: a card's glass host can be its background view, beside its text rather than above it.
         val roots = glassAreas.entries.filter { it.value.surface == s && it.key.isAttachedToWindow }.map { it.key.rootView }.toSet()
+            .ifEmpty { activePanelRoots() }
         if (roots.isEmpty()) return
-        main.post { try { for (h in roots) redrawContent(h, progress = true) } catch (t: Throwable) { Log.e(TAG, "ink redraw", t) } }
+        main.post { try { for (h in roots) if (h.isShown) redrawContent(h, progress = true) } catch (t: Throwable) { Log.e(TAG, "ink redraw", t) } }
     }
 
     /** The ink last chosen for each panel's cards / tiles (hysteresis is per panel, not per view). */
@@ -1322,10 +1527,10 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private var panelLumaAt = 0L
 
     /**
-     * Mean luminance behind every visible, non-active card / tile of [s], weighted by area; null when there is none.
-     * Cached per luminance map for [PANEL_LUMA_MS] (cards move while scrolling, the map updates every 250 ms).
+     * Mean luminance behind every visible, on-screen, non-active card / tile of [s], weighted by visible area;
+     * null when none is on-screen yet. Cached per luminance map for [PANEL_LUMA_MS].
      */
-    private fun panelCardLuma(map: LumaMap, s: Surface): Float? {
+    private fun panelCardLuma(map: LumaMap, s: Surface, root: View?): Float? {
         val now = SystemClock.uptimeMillis()
         if (panelLumaMap !== map || now - panelLumaAt > PANEL_LUMA_MS) {
             panelLumaMap = map; panelLumaAt = now; panelLumaCache.clear()
@@ -1333,18 +1538,33 @@ class SystemUiPanels : IXposedHookLoadPackage {
         panelLumaCache[s]?.let { return it }
         var sum = 0f
         var weight = 0f
+        val maxW = map.displayW
+        val maxH = map.displayH
         for ((host, a) in glassAreas) {
-            if (a.surface != s || a.active || !host.isAttachedToWindow || !host.isShown) continue
+            if (a.surface != s || a.active) continue
+            if (root != null && host.rootView !== root) continue
+            if (!host.isAttachedToWindow || !host.isShown || effectiveAlpha(host) <= 0.05f) continue
             host.getLocationOnScreen(areaAt)
-            val w = a.r.width() * a.r.height()
-            if (w <= 0f) continue
             val l = areaAt[0] + a.r.left; val t = areaAt[1] + a.r.top
-            sum += map.mean(l, t, l + a.r.width(), t + a.r.height()) * w
-            weight += w
+            val cl = l.coerceIn(0f, maxW)
+            val ct = t.coerceIn(0f, maxH)
+            val cr = (l + a.r.width()).coerceIn(0f, maxW)
+            val cb = (t + a.r.height()).coerceIn(0f, maxH)
+            val visW = (cr - cl) * (cb - ct)
+            if (visW <= 1f) continue
+            sum += map.mean(cl, ct, cr, cb) * visW
+            weight += visW
         }
         if (weight <= 0f) return null
         return (sum / weight).also { panelLumaCache[s] = it }
     }
+
+    /** Settled (fully open) window scrim for ink contrast, independent of slide-down animation progress. */
+    private fun settledWindowScrim(s: Surface, st: GlassStyle): Float = Looks.panelDim(s, st)
+
+    /** Settled (fully open) card scrim for ink contrast, independent of slide-down animation progress. */
+    private fun settledCardScrim(s: Surface, st: GlassStyle): Float =
+        (settledWindowScrim(s, st) * GlassSettings.config.shapes.cardDimFactor(s)).coerceIn(0f, 1f)
 
     /** Nubia's blur radius per panel window as last set: it is the panel's open progress (full open ~150 px). */
     private val openRadius = java.util.concurrent.ConcurrentHashMap<Surface, Int>()
@@ -1386,9 +1606,11 @@ class SystemUiPanels : IXposedHookLoadPackage {
             panelBackdrop = it
             WallpaperBackdrop.sharedBlurred(host.context).addListener { redrawCards() }
         }
+        val blur = panelBlurFor(surface)
+        if (cap != null) blur.update(cap, cardBlurPx(surface, st) * CAPTURE_SCALE)
         back.layoutTo(root.width, root.height)
         back.capture = cap
-        back.blur = panelBlur
+        back.blur = blur
         back.veil = Color.argb((cardScrim(surface, st) * 255).toInt(), 0, 0, 0)
         watchPanelLenses(root)
         host.getLocationOnScreen(hostAt)
@@ -1419,8 +1641,8 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun watchPanelLenses(root: View) {
         if (watchedPanelRoots.put(root, true) != null) return
         root.viewTreeObserver.addOnPreDrawListener {
-            if (panelLensAt.isNotEmpty()) try {
-                for ((h, prev) in panelLensAt.entries.toList()) {
+            if (panelLensAt.isNotEmpty() && (windowsOpen[SHADE_WINDOW] == true || windowsOpen[CC_WINDOW] == true)) try {
+                for ((h, prev) in panelLensAt.entries) {
                     if (!h.isAttachedToWindow || !h.isShown) continue
                     h.getLocationOnScreen(hostAt)
                     val now = (hostAt[0].toLong() shl 32) or (hostAt[1].toLong() and 0xffffffffL)
@@ -1431,13 +1653,21 @@ class SystemUiPanels : IXposedHookLoadPackage {
         }
     }
 
-    /** Guard preventing nested lock-card lens capture when Card #0 records peeking Card #1 underneath it. */
-    private var inLockCardCapture = false
+    /**
+     * Per-depth lock-card backdrop pool so a front card capturing a peeking card behind it lets the
+     * behind card record its real [LensGlass] display list rather than poisoning its `mRenderNode`
+     * with flat `skin.drawPanel`. Sibling traversal follows strictly decreasing `(Z, childIndex)`
+     * and is guarded by [capturingLockRows], so recursion is bounded and cycle-free.
+     */
+    private var lockCardCaptureDepth = 0
+    private val capturingLockRows = HashSet<View>()
     private val lockCardLenses = WeakHashMap<View, LensGlass>()
     private val lockCardAt = WeakHashMap<View, Long>()
-    private val lockCardClipRect = RectF()
-    private val lockCardRadii4 = FloatArray(4)
-    private var lockCardBackdrop: LockSceneBackdrop? = null
+    private val lockCardClipRects = Array(MAX_LOCK_CARD_DEPTH) { RectF() }
+    private val lockCardRadii4s = Array(MAX_LOCK_CARD_DEPTH) { FloatArray(4) }
+    private val lockCardHostAts = Array(MAX_LOCK_CARD_DEPTH) { IntArray(2) }
+    private val lockCardBackdrops = arrayOfNulls<LockSceneBackdrop>(MAX_LOCK_CARD_DEPTH)
+    private var lockWpListening = false
 
     @android.annotation.SuppressLint("ViewConstructor")
     private inner class LockSceneBackdrop(ctx: android.content.Context) : OffscreenView(ctx) {
@@ -1497,20 +1727,22 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
             val row = cardRow
             val stack = row?.parent as? android.view.ViewGroup
-            if (stack != null && !inLockCardCapture) {
-                inLockCardCapture = true
+            if (stack != null && lockCardCaptureDepth < MAX_LOCK_CARD_DEPTH - 1) {
+                val added = capturingLockRows.add(row)
+                lockCardCaptureDepth++
                 try {
                     val myZ = row.translationZ + row.elevation
                     val myIdx = stack.indexOfChild(row)
                     for (i in 0 until stack.childCount) {
                         val sib = stack.getChildAt(i)
-                        if (sib === row || !sib.isShown || sib.alpha <= 0.02f) continue
+                        if (sib === row || sib in capturingLockRows || !sib.isShown || sib.alpha <= 0.02f) continue
                         val sibZ = sib.translationZ + sib.elevation
                         val behind = sibZ < myZ - 0.05f || (kotlin.math.abs(sibZ - myZ) <= 0.05f && i < myIdx)
                         if (behind) drawBranch(c, sib)
                     }
                 } finally {
-                    inLockCardCapture = false
+                    lockCardCaptureDepth--
+                    if (added) capturingLockRows.remove(row)
                 }
             }
         }
@@ -1534,10 +1766,6 @@ class SystemUiPanels : IXposedHookLoadPackage {
 
     private fun drawLockCardLens(host: View, c: Canvas, r: RectF, radii: FloatArray, st: GlassStyle, body: Int, dp: Float): Boolean {
         if (!c.isHardwareAccelerated) return false
-        if (inLockCardCapture) {
-            skin.drawPanel(c, r, radii, body, Looks.specular(Surface.LOCK_CARD) * st.glow, dp, st)
-            return true
-        }
         val shadeRoot = host.rootView as? android.view.ViewGroup ?: return false
         if (shadeRoot.width <= 0 || shadeRoot.height <= 0) return false
         watchLockCards(shadeRoot)
@@ -1547,14 +1775,19 @@ class SystemUiPanels : IXposedHookLoadPackage {
         val cutBotPx = r.bottom - clipAmount(clipBottomField, host)
         if (cutTopPx >= cutBotPx) { dropBlur(host); return true }
 
-        host.getLocationOnScreen(hostAt)
-        lockCardAt[host] = (hostAt[0].toLong() shl 32) or (hostAt[1].toLong() and 0xffffffffL)
+        val depth = lockCardCaptureDepth.coerceIn(0, MAX_LOCK_CARD_DEPTH - 1)
+        val at = lockCardHostAts[depth]
+        host.getLocationOnScreen(at)
+        lockCardAt[host] = (at[0].toLong() shl 32) or (at[1].toLong() and 0xffffffffL)
 
         val lens = lockCardLenses.getOrPut(host) { Looks.base(Surface.LOCK_CARD, host.context, isNight(host)) }
         if (!wp.isLive && wp.bitmap != null && lens.isAvailable) {
             dropBlur(host)
-            val back = lockCardBackdrop ?: LockSceneBackdrop(host.context.applicationContext).also {
-                lockCardBackdrop = it
+            val back = lockCardBackdrops[depth] ?: LockSceneBackdrop(host.context.applicationContext).also {
+                lockCardBackdrops[depth] = it
+            }
+            if (!lockWpListening) {
+                lockWpListening = true
                 wp.addListener { redrawCards() }
             }
             back.layoutTo(shadeRoot.width, shadeRoot.height)
@@ -1562,27 +1795,29 @@ class SystemUiPanels : IXposedHookLoadPackage {
             back.cardRow = stackRowOf(host)
             val pad = 96f
             back.wantScreen.set(
-                hostAt[0] + r.left - pad,
-                hostAt[1] + cutTopPx - pad,
-                hostAt[0] + r.right + pad,
-                hostAt[1] + cutBotPx + pad,
+                at[0] + r.left - pad,
+                at[1] + cutTopPx - pad,
+                at[0] + r.right + pad,
+                at[1] + cutBotPx + pad,
             )
 
-            lockCardClipRect.set(r.left, cutTopPx, r.right, cutBotPx)
+            val clipRect = lockCardClipRects[depth]
+            clipRect.set(r.left, cutTopPx, r.right, cutBotPx)
             val cutAbove = cutTopPx > r.top + 0.5f
             val cutBelow = cutBotPx < r.bottom - 0.5f
-            lockCardRadii4[0] = if (cutAbove) 0f else radii[0]
-            lockCardRadii4[1] = if (cutAbove) 0f else radii[2]
-            lockCardRadii4[2] = if (cutBelow) 0f else radii[4]
-            lockCardRadii4[3] = if (cutBelow) 0f else radii[6]
+            val r4 = lockCardRadii4s[depth]
+            r4[0] = if (cutAbove) 0f else radii[0]
+            r4[1] = if (cutAbove) 0f else radii[2]
+            r4[2] = if (cutBelow) 0f else radii[4]
+            r4[3] = if (cutBelow) 0f else radii[6]
 
             Looks.style(lens, Surface.LOCK_CARD, dp, radii[0], night = isNight(host), st = st)
             lens.glassTint = body
             lens.frostCoat = !st.tinted
-            lens.cornerRadii4 = lockCardRadii4
+            lens.cornerRadii4 = r4
             if (cutAbove || cutBelow) lens.outline = 0f
             lens.blurRadiusOverride = st.blurPx(14f * dp).coerceIn(0f, 80f)
-            if (lens.draw(c, host, back, lockCardClipRect)) return true
+            if (lens.draw(c, host, back, clipRect)) return true
         }
         return false
     }
@@ -1593,9 +1828,9 @@ class SystemUiPanels : IXposedHookLoadPackage {
     private fun watchLockCards(root: View) {
         if (watchedLockRoots.put(root, true) != null) return
         root.viewTreeObserver.addOnPreDrawListener {
-            if (isLocked(root)) {
+            if (lockCardAt.isNotEmpty() && isLocked(root)) {
                 try {
-                    for ((h, prev) in lockCardAt.entries.toList()) {
+                    for ((h, prev) in lockCardAt.entries) {
                         if (!h.isAttachedToWindow || !h.isShown || !h.getGlobalVisibleRect(lockVisRect)) continue
                         h.getLocationOnScreen(hostAt)
                         val now = (hostAt[0].toLong() shl 32) or (hostAt[1].toLong() and 0xffffffffL)
@@ -1800,24 +2035,49 @@ class SystemUiPanels : IXposedHookLoadPackage {
     }
 
     private fun setWindowOpen(name: String, open: Boolean) {
-        if (windowsOpen[name] == open) return
-        windowsOpen[name] = open
+        if (windowsOpen.put(name, open) == open) return
         // What is behind the panel is checked again the next time it opens, and captured for the cards' lens.
-        if (open) { homeBehind.remove(name); panelMotionAt = SystemClock.uptimeMillis(); captureBehindPanels() }
-        else if (windowsOpen.values.none { it }) main.post { if (windowsOpen.values.none { it }) panelCapture = null }
-        // A card's material depends on whether the shade is dimmed behind it.
-        if (name == SHADE_WINDOW) main.post { redrawPanels() }
-        synchronized(liveBlurs) {
-            for (lb in liveBlurs.values) {
-                if (lb.windowName != name) continue
-                val host = lb.host.get() ?: continue
-                val a = regionAlpha(lb, host)
-                if (a == lb.lastAlpha) continue
-                lb.lastAlpha = a
-                traceLog(host) { "window $name alpha $a" }
-                try { lb.drawable.alpha = a; lb.appliedAlpha = a } catch (_: Throwable) {}
+        if (open) {
+            homeBehind.remove(name)
+            panelMotionAt = SystemClock.uptimeMillis()
+            lumaAt = 0L
+            inkRefreshPending = true
+            captureBehindPanels()
+        } else if (windowsOpen.values.none { it }) {
+            captureActive = false
+            panelTouchDown = false
+            lumaAt = 0L
+            inkRefreshPending = false
+            main.removeCallbacks(inkSettleCheck)
+            main.post {
+                if (windowsOpen.values.none { it }) {
+                    panelCapture = null
+                    backLuma = null
+                    panelInk.clear()
+                    inkLight.clear()
+                    panelLumaCache.clear()
+                    panelLumaMap = null
+                    for (b in panelBlurs.values) b.clear()
+                }
             }
         }
+        // A card's material and foreground ink depend on which panel window is open.
+        if (name == SHADE_WINDOW || name == CC_WINDOW) main.post { redrawPanels() }
+        val updateRegions = {
+            synchronized(liveBlurs) {
+                for (lb in liveBlurs.values) {
+                    if (lb.windowName != name) continue
+                    val host = lb.host.get() ?: continue
+                    val a = regionAlpha(lb, host)
+                    if (a == lb.lastAlpha) continue
+                    lb.lastAlpha = a
+                    traceLog(host) { "window $name alpha $a" }
+                    try { lb.drawable.alpha = a; lb.appliedAlpha = a } catch (_: Throwable) {}
+                }
+            }
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) updateRegions()
+        else main.post(updateRegions)
     }
 
     private fun topName(v: View): String {
@@ -1836,22 +2096,56 @@ class SystemUiPanels : IXposedHookLoadPackage {
         try {
             ctx.applicationContext.registerReceiver(object : android.content.BroadcastReceiver() {
                 override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+                    val on = i.action != android.content.Intent.ACTION_SCREEN_OFF
+                    screenInteractive = on
                     keyguardAt = 0
+                    if (!on) {
+                        captureActive = false
+                    } else if (windowsOpen.values.any { it } && !captureActive) {
+                        captureBehindPanels()
+                    }
                     redrawPanels()
                 }
             }, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
         } catch (t: Throwable) { Log.e(TAG, "lock state receiver", t) }
     }
 
-    private fun redrawCards() {
-        val blurred = synchronized(liveBlurs) { liveBlurs.values.mapNotNull { it.host.get() } }
-        for (h in hostsByDrawable + blurred + lockCardLenses.keys + panelLenses.keys + mediaViews.keys + sliders.keys + sliderParents.keys) h.invalidate()
+    /**
+     * Invalidates only the visible views belonging to the currently open panel(s), so real-time
+     * captures for e.g. the volume flyout or control centre never force hidden shade / lock cards
+     * (or vice versa) to re-record their RenderNodes.
+     */
+    private fun redrawOpenPanelCards(shadeOpen: Boolean, ccOpen: Boolean) {
+        if (shadeOpen) {
+            for (h in notifViews.keys) if (h.isAttachedToWindow && h.isShown) h.invalidate()
+            for (h in mediaViews.keys) if (h.isAttachedToWindow && h.isShown) h.invalidate()
+        }
+        if (ccOpen) {
+            for (h in sliders.keys) if (h.isAttachedToWindow && h.isShown) h.invalidate()
+            for (h in sliderParents.keys) if (h.isAttachedToWindow && h.isShown) h.invalidate()
+        }
+        for (t in tracked.values) {
+            val h = t.host.get() ?: continue
+            if (!h.isAttachedToWindow || !h.isShown) continue
+            val match = (shadeOpen && t.surface == Surface.NOTIFICATION) || (ccOpen && t.surface == Surface.CONTROL_CENTER)
+            if (match) h.invalidate()
+        }
+        for (h in panelLenses.keys) {
+            if (!h.isAttachedToWindow || !h.isShown) continue
+            val isCc = inControlCenter(h)
+            if ((ccOpen && isCc) || (shadeOpen && !isCc)) h.invalidate()
+        }
     }
 
-    /** After a settings change: cards and tiles, plus the text and icons whose colour follows the on/off. */
+    private fun redrawCards() {
+        val blurred = synchronized(liveBlurs) { liveBlurs.values.mapNotNull { it.host.get() } }
+        for (h in hostsByDrawable + blurred + notifViews.keys + lockCardLenses.keys + panelLenses.keys + mediaViews.keys + sliders.keys + sliderParents.keys) h.invalidate()
+    }
+
+    /** After a settings or open-state change: cards and tiles, plus the text and icons whose colour follows them. */
     private fun redrawPanels() {
         redrawCards()
-        for (root in hostsByDrawable.map { it.rootView }.toSet()) redrawContent(root, progress = true)
+        for (root in activePanelRoots()) redrawContent(root, progress = true)
     }
 
     /** A region's strength: its view's fade, while its window is open or is showing the lock screen. */
@@ -2040,6 +2334,7 @@ class SystemUiPanels : IXposedHookLoadPackage {
         var p: Any? = v
         var hit = false
         while (p is View) { if (p.javaClass.simpleName == "CCHeaderView") { hit = true; break }; p = p.parent }
+        if (hit && v.isAttachedToWindow) panelRoots[v.rootView] = true
         if (v.isAttachedToWindow) ccHeaderCache[v] = hit
         return hit
     }
@@ -2281,23 +2576,28 @@ class SystemUiPanels : IXposedHookLoadPackage {
     companion object {
         private var installed = false
         private const val SHADE_WINDOW = "NotificationShadeWindowView"
+        private const val MAX_LOCK_CARD_DEPTH = 4
         private const val CC_WINDOW = "ControlPanelWindowView"
         private const val VOLUME_WINDOW = "VolumeDialog"
         private const val VOLUME_BACK = "com.zte.mifavor.views.VolumeDialogBackView"
         /** The music button window beside the volume flyout. */
         private const val ASSIST_WINDOW = "MultiAppVolumesEntranceWindow"
         private const val PANEL_LUMA_MS = 120L
+        private const val INK_SETTLE_DELAY_MS = 140L
         private const val ASSIST_ROOT ="com.zte.feature.volume.zsound.VolumeAssistIconContainer"
         /** The behind-panel capture: quarter size, GPU-blurred like the window blur (40 px at 100 %), first after 60 ms, then every frame. */
         private const val CAPTURE_SCALE = 0.25f
         private const val CAPTURE_DELAY_MS = 60L
+        /** Fallback frame interval when display refresh rate is unavailable (60 Hz). */
         private const val CAPTURE_INTERVAL_MS = 16L
-        /** Once the panel has not moved for [CAPTURE_MOTION_HOLD_MS], capture 10 times a second. */
+        /** Once the panel has not been touched or moved for [CAPTURE_MOTION_HOLD_MS] (5 s), capture 10 times a second. */
         private const val CAPTURE_IDLE_INTERVAL_MS = 100L
-        private const val CAPTURE_MOTION_HOLD_MS = 700L
-        /** Luminance map of what is behind the panels: 1/16 of the display, at most 4 times a second. */
+        private const val CAPTURE_MOTION_HOLD_MS = 5000L
+        private const val REFRESH_POLL_MS = 2000L
+        /** Luminance map of what is behind the panels: 1/16 of the display, 4 Hz during motion, ~1.7 Hz while settled. */
         private const val LUMA_SCALE = 1f / 16f
         private const val LUMA_INTERVAL_MS = 250L
+        private const val LUMA_IDLE_INTERVAL_MS = 600L
         /** Mean luminance change that redraws the panels' text and icons. */
         private const val LUMA_CHANGE = 0.012f
         /** Background luminance where white and black text have equal contrast (WCAG): lighter → dark ink. */

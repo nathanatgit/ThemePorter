@@ -269,6 +269,7 @@ object GlassMotion {
         private var toR = Float.NaN
 
         val placed: Boolean get() = !left.isNaN()
+        val animating: Boolean get() = anim?.isRunning == true
 
         fun moveTo(l: Float, r: Float) {
             if (l == toL && r == toR) return

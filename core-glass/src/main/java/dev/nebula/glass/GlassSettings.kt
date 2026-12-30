@@ -35,7 +35,9 @@ enum class Surface(
     /** The volume flyout (SystemUI's volume dialog), its music button and ZSound's per-app panel: its own page. */
     VOLUME("volume", "Volume panel", "Notifications & control centre", true, "Nubia's shape"),
     /** Tab bars, search fields, buttons, dial keys and menus in the stock Phone, Contacts, Messages, Gallery, Search, Files and Settings. */
-    SYSTEM_APPS("systemApps", "System apps (Experimental)", "Phone, Contacts, Messages, Gallery, Search, Files, Settings, Clock, Calculator", true, "app's own shape");
+    SYSTEM_APPS("systemApps", "System apps (Experimental)", "Phone, Contacts, Messages, Gallery, Search, Files, Settings, Clock, Calculator", true, "app's own shape"),
+    /** Keyboard sheet, keys and popups in Gboard and supported third-party IMEs (portrait, landscape, floating). */
+    KEYBOARD("keyboard", "Keyboard (Experimental)", "Gboard, QQ, WeType, Sogou, Palm, Doubao, iFlytek", true, "28 dp / 24 dp");
 
     val isText get() = !hasCorner
 
@@ -52,12 +54,12 @@ enum class Surface(
     val hasDim get() = this == NOTIFICATION || this == CONTROL_CENTER || this == LOCK_WIDGET || this == WIDGET_BOARD || this == VOLUME
 
     /** Surfaces rendered through the refractive AGSL lens (rather than system-blur GlassSkin). */
-    val hasLensOptics get() = this != NOTIFICATION && this != CONTROL_CENTER && this != WIDGET_BOARD
+    val hasLensOptics get() = this != NOTIFICATION && this != CONTROL_CENTER && this != WIDGET_BOARD && this != KEYBOARD
 
     companion object {
         /** Surfaces that can have their own separated look and UI scope. */
         val PANELS by lazy {
-            listOf(APP_ICONS, FOLDER, HOME_WIDGET, DOCK, NOTIFICATION, CONTROL_CENTER, VOLUME, LOCK_WIDGET, WIDGET_BOARD, SYSTEM_APPS)
+            listOf(APP_ICONS, FOLDER, HOME_WIDGET, DOCK, NOTIFICATION, CONTROL_CENTER, VOLUME, LOCK_WIDGET, WIDGET_BOARD, SYSTEM_APPS, KEYBOARD)
         }
     }
 }
@@ -512,6 +514,8 @@ data class Shapes(
     val cardDim: Int = SAME,
     val tileBlur: Int = SAME,
     val tileDim: Int = SAME,
+    /** Keyboard sheet corner radius (top corners when docked; all four corners when floating). */
+    val keyboardCorner: Int = GlassStyle.ORIGINAL,
 ) {
     /** Blur of [s]'s cards / tiles as a factor of its panel background's blur (1 = the same). */
     fun cardBlurFactor(s: Surface): Float = factor(if (s == Surface.CONTROL_CENTER) tileBlur else cardBlur)
@@ -529,6 +533,7 @@ data class Shapes(
         Surface.NOTIFICATION -> cardCorner
         Surface.LOCK_CARD -> lockCardCorner
         Surface.HOME_WIDGET -> widgetCorner
+        Surface.KEYBOARD -> keyboardCorner
         else -> GlassStyle.ORIGINAL
     }
 
@@ -542,6 +547,7 @@ data class Shapes(
         .put("widgetInk", widgetInk)
         .put("folderWidth", folderWidth).put("folderHeight", folderHeight)
         .put("cardBlur", cardBlur).put("cardDim", cardDim).put("tileBlur", tileBlur).put("tileDim", tileDim)
+        .put("keyboardCorner", keyboardCorner)
 
     companion object {
         /** [cardBlur] etc.: the same as the panel background. */
@@ -621,6 +627,7 @@ data class Shapes(
                 cardDim = cardPercent(o.optInt("cardDim", SAME)),
                 tileBlur = cardPercent(o.optInt("tileBlur", SAME)),
                 tileDim = cardPercent(o.optInt("tileDim", SAME)),
+                keyboardCorner = corner(o.optInt("keyboardCorner", -1)),
             )
         }
     }
@@ -859,7 +866,18 @@ object GlassSettings {
         "com.android.dialer", "com.android.contacts", "com.android.messaging", "com.android.gallery3d",
         "com.zte.mifavor.zsearch", "zte.com.cn.filer", "com.android.settings", "zte.com.cn.alarmclock", "com.android.calculator2",
     )
-    val TARGETS = (listOf("com.android.systemui", "com.zte.mifavor.launcher", "com.zte.mifavor.miboard") + SYSTEM_APPS).distinct()
+    /** Keyboard apps restyled by the Keyboard part. */
+    val KEYBOARD_APPS = listOf(
+        "com.google.android.inputmethod.latin",
+        "com.tencent.qqpinyin",
+        "com.tencent.wetype",
+        "com.sohu.inputmethod.sogou",
+        "com.sohu.inputmethod.sogou.nubia",
+        "com.xinshuru.inputmethod",
+        "com.bytedance.android.doubaoime",
+        "com.iflytek.inputmethod",
+    )
+    val TARGETS = (listOf("com.android.systemui", "com.zte.mifavor.launcher", "com.zte.mifavor.miboard") + SYSTEM_APPS + KEYBOARD_APPS).distinct()
 
     @Volatile var config: GlassConfig = GlassConfig.defaults()
         private set

@@ -33,8 +33,7 @@ import java.util.WeakHashMap
  * Switch: adb shell am broadcast -a com.nathanhanapps.nebulacolorize.FOLDER --es mode glass|stock
  */
 class LauncherFolders : IXposedHookLoadPackage {
-    private var sharp: WallpaperBackdrop? = null
-    private var blurred: WallpaperBackdrop? = null
+    private val watchedBackdrops: MutableSet<WallpaperBackdrop> = java.util.Collections.newSetFromMap(WeakHashMap())
     private var attached = false
     private var enabled = true
     private val lenses = WeakHashMap<View, LensGlass>()
@@ -96,9 +95,11 @@ class LauncherFolders : IXposedHookLoadPackage {
         // A folder the user coloured in Nubia keeps its own colour over the shared tint colour.
         val own = folderColor(d)
         val style = if (own != null) unified.copy(look = unified.look.copy(tinted = false)) else unified
-        // At 100 % blur the CPU pre-blurred copy is used as is; any other intensity blurs the sharp copy on the GPU.
-        val preBlurred = style.blur == 100
-        val source = backdrop(host, preBlurred)
+        // Use the cached pre-blurred wallpaper matching the user's Blur slider (0 per-tile GPU blur at every level).
+        val blurPx = style.blurPx(Looks.FOLDER_PREBLUR_PX)
+        val wanted = backdrop(host, blurPx)
+        val preBlurred = blurPx < 1f || wanted.bitmap != null
+        val source = if (preBlurred) wanted else backdrop(host, 0f)
         if (source.isLive || source.bitmap == null) return false
         val root = host.rootView
         if (root.width > 0) source.layoutTo(root.width, root.height)
@@ -213,17 +214,15 @@ class LauncherFolders : IXposedHookLoadPackage {
         for ((t, d) in tiles) if (t.isAttachedToWindow && t.getGlobalVisibleRect(visible)) d.invalidateSelf()
     }
 
-    private fun backdrop(host: View, preBlurred: Boolean): WallpaperBackdrop {
+    private fun backdrop(host: View, blurPx: Float): WallpaperBackdrop {
         if (!attached) {
             attached = true
             registerSwitch(host.context.applicationContext)
             HookSettings.attach(host.context)
         }
-        val existing = if (preBlurred) blurred else sharp
-        return existing ?: (if (preBlurred) WallpaperBackdrop.sharedBlurred(host.context) else WallpaperBackdrop.shared(host.context)).also { b ->
-            if (preBlurred) blurred = b else sharp = b
-            b.addListener { for (d in tiles.values) d.invalidateSelf() }
-        }
+        val b = if (blurPx < 1f) WallpaperBackdrop.shared(host.context) else WallpaperBackdrop.sharedBlurred(host.context, blurPx)
+        if (watchedBackdrops.add(b)) b.addListener { for (d in tiles.values) d.invalidateSelf() }
+        return b
     }
 
     private fun registerSwitch(ctx: Context) {

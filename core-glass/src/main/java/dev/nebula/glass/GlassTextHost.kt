@@ -122,6 +122,9 @@ class GlassTextHost {
         top: Float,
         neutral: Boolean = false,
         filterTint: Int? = null,
+        tag: String = "",
+        liveHeight: Float = face.height,
+        bake: Boolean = true,
     ): Boolean {
         if (backdrop.isLive || backdrop.bitmap == null) return false
         val root = tv.rootView
@@ -133,7 +136,7 @@ class GlassTextHost {
             neutral -> Color.WHITE
             else -> tv.currentTextColor
         }
-        val body = gt.tuneFor(face.height, baseColor, lumaBehind(tv, backdrop), style.glow, style.refraction, style.dispersion, style.vibrancy)
+        val body = gt.tuneFor(liveHeight.coerceAtLeast(1f), baseColor, lumaBehind(tv, backdrop), style.glow, style.refraction, style.dispersion, style.vibrancy)
         gt.tint = style.body(body, fullAlpha = maxOf(GlassStyle.TINT_ALPHA, body ushr 24))
         gt.edgeColor = style.edgeRgb
         gt.glowColor = style.glowRgb
@@ -141,18 +144,30 @@ class GlassTextHost {
         gt.lightY = style.lightY
         gt.dim = 0f
         gt.blurRadius = style.blurPx(BLUR_PX)
-        gt.setShape(shape.path, shape.key, face.stroke, style.refraction)
-        if (!gt.hasShape(shape.key)) return false
+        if (bake) gt.setShape(shape.path, shape.key, face.stroke, style.refraction, tag = tag, height = face.height)
+        val exact = gt.hasShape(shape.key)
+        val bakedH = when {
+            exact -> face.height
+            gt.bindShapeFallback(tag) -> gt.activeShapeHeight
+            else -> return false
+        }
+        val sdfScaleY = if (bakedH > 0f) (liveHeight / bakedH).coerceIn(0.25f, 4f) else 1f
+        val pathScaleY = if (face.height > 0f) (liveHeight / face.height).coerceIn(0.25f, 4f) else 1f
         val b = shape.bounds
-        area.set((x + b.left).toInt() - AREA_PAD, (top + b.top).toInt() - AREA_PAD,
-            (x + b.right).toInt() + AREA_PAD, (top + b.bottom).toInt() + AREA_PAD)
+        area.set(
+            (x + b.left).toInt() - AREA_PAD,
+            (top + b.top * pathScaleY).toInt() - AREA_PAD,
+            (x + b.right).toInt() + AREA_PAD,
+            (top + b.bottom * pathScaleY).toInt() + AREA_PAD,
+        )
         val save = canvas.save()
         canvas.translate(tv.scrollX.toFloat(), tv.scrollY.toFloat())
         return try {
-            gt.draw(canvas, tv, backdrop, x, top, area).also { ok ->
+            gt.draw(canvas, tv, backdrop, x, top, area, scaleY = sdfScaleY).also { ok ->
                 // The look's dark outline ring, as on every other glass shape.
                 if (ok && style.outline > 0.01f) {
                     canvas.translate(x, top)
+                    if (pathScaleY != 1f) canvas.scale(1f, pathScaleY)
                     GlassOutline.draw(canvas, shape.path, style.outline, style.outlineWidthDp * tv.resources.displayMetrics.density)
                 }
             }

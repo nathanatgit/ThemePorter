@@ -358,6 +358,11 @@ class GlassLensRenderer {
     private var lastWidth = 0
     private var lastHeight = 0
     private var lastMargin = -1
+    private var lastBackdropRef: java.lang.ref.WeakReference<View>? = null
+    private var lastBackdropVersion = OffscreenView.LIVE
+    private var lastOffsetX = Float.NaN
+    private var lastOffsetY = Float.NaN
+    private var lastOutward = false
 
     private val location = IntArray(2)
     private val parentLocation = IntArray(2)
@@ -416,9 +421,9 @@ class GlassLensRenderer {
             offsetX, offsetY, parent.width, parent.height
         )
 
-        if (boundsChanged || params != lastParams ||
+        val effectDirty = boundsChanged || params != lastParams ||
             width != lastWidth || height != lastHeight || margin != lastMargin
-        ) {
+        if (effectDirty) {
             try {
                 renderNode.setRenderEffect(buildEffect(sh, params, margin, width, height))
             } catch (e: Exception) {
@@ -432,25 +437,43 @@ class GlassLensRenderer {
             lastMargin = margin
         }
 
-        if (params.outward) {
-            // 见 layerNode 的说明：带效果的节点画进外层合成节点，让着色器的输出区覆盖整个录制区
-            renderNode.setPosition(0, 0, recW, recH)
-            recordBackdrop(parent, glassView, offsetX, offsetY, margin, recW, recH)
-            layerNode.setPosition(-margin, -margin, width + margin, height + margin)
-            val layerCanvas = layerNode.beginRecording(recW, recH)
-            try {
-                layerCanvas.drawRenderNode(renderNode)
-            } finally {
-                layerNode.endRecording()
+        val backdropVer = (parent as? OffscreenView)?.contentVersion ?: OffscreenView.LIVE
+        val canReuse = !effectDirty &&
+            backdropVer != OffscreenView.LIVE &&
+            backdropVer == lastBackdropVersion &&
+            lastBackdropRef?.get() === parent &&
+            offsetX == lastOffsetX &&
+            offsetY == lastOffsetY &&
+            params.outward == lastOutward &&
+            renderNode.hasDisplayList() &&
+            (!params.outward || layerNode.hasDisplayList())
+
+        if (!canReuse) {
+            if (params.outward) {
+                // 见 layerNode 的说明：带效果的节点画进外层合成节点，让着色器的输出区覆盖整个录制区
+                renderNode.setPosition(0, 0, recW, recH)
+                recordBackdrop(parent, glassView, offsetX, offsetY, margin, recW, recH)
+                layerNode.setPosition(-margin, -margin, width + margin, height + margin)
+                val layerCanvas = layerNode.beginRecording(recW, recH)
+                try {
+                    layerCanvas.drawRenderNode(renderNode)
+                } finally {
+                    layerNode.endRecording()
+                }
+            } else {
+                // 录制区域向四周外扩 margin：模糊在边缘处能采到真实内容而非透明黑
+                renderNode.setPosition(-margin, -margin, width + margin, height + margin)
+                recordBackdrop(parent, glassView, offsetX, offsetY, margin, recW, recH)
             }
-            canvas.drawRenderNode(layerNode)
-        } else {
-            // 录制区域向四周外扩 margin：模糊在边缘处能采到真实内容而非透明黑
-            renderNode.setPosition(-margin, -margin, width + margin, height + margin)
-            recordBackdrop(parent, glassView, offsetX, offsetY, margin, recW, recH)
-            // 形状覆盖率由着色器输出（形状外 alpha=0），无需 clipPath
-            canvas.drawRenderNode(renderNode)
+            if (lastBackdropRef?.get() !== parent) lastBackdropRef = java.lang.ref.WeakReference(parent)
+            lastBackdropVersion = backdropVer
+            lastOffsetX = offsetX
+            lastOffsetY = offsetY
+            lastOutward = params.outward
         }
+
+        // 形状覆盖率由着色器输出（形状外 alpha=0），无需 clipPath
+        canvas.drawRenderNode(if (params.outward) layerNode else renderNode)
         return true
     }
 
@@ -606,5 +629,9 @@ class GlassLensRenderer {
         layerNode.discardDisplayList()
         shader = null
         lastParams = null
+        lastBackdropRef = null
+        lastBackdropVersion = OffscreenView.LIVE
+        lastOffsetX = Float.NaN
+        lastOffsetY = Float.NaN
     }
 }

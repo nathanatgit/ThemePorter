@@ -97,10 +97,9 @@ class ZSoundPanels : IXposedHookLoadPackage {
         // Nubia's mapping: the crop's left part, scaled from the screenshot width to the card, stretched to bounds.
         val shotW = (XposedHelpers.callMethod(d, "getScreenShotWidth") as Number).toFloat().takeIf { it > 0f } ?: rect.width()
         val srcW = minOf(bmp.width, (bmp.width * rect.width() / shotW).toInt()).coerceAtLeast(1)
-        b.src.set(0, 0, srcW, bmp.height)
         val at = IntArray(2).also { host.getLocationOnScreen(it) }
         val bounds = d.bounds
-        b.dst.set(at[0].toFloat(), at[1].toFloat(), at[0] + bounds.width().toFloat(), at[1] + bounds.height().toFloat())
+        b.setMapping(0, 0, srcW, bmp.height, at[0].toFloat(), at[1].toFloat(), at[0] + bounds.width().toFloat(), at[1] + bounds.height().toFloat())
         b.setBitmap(bmp)
         b.veil = Looks.volumeVeil(st, night)
         val lens = lenses.getOrPut(host) { Looks.base(Surface.CONTROL_CENTER, host.context, night) }
@@ -122,14 +121,28 @@ class ZSoundPanels : IXposedHookLoadPackage {
         val src = Rect()
         val dst = RectF()
         var veil = 0
+            set(value) { if (field != value) { field = value; bumpVersion() } }
         private var bitmap: Bitmap? = null
         private var average = 0
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         private val fill = Paint()
 
+        override val contentVersion: Long
+            get() = if (bitmap?.isRecycled == false) currentVersion else LIVE
+
+        fun setMapping(sl: Int, st: Int, sr: Int, sb: Int, dl: Float, dt: Float, dr: Float, db: Float) {
+            if (src.left == sl && src.top == st && src.right == sr && src.bottom == sb &&
+                dst.left == dl && dst.top == dt && dst.right == dr && dst.bottom == db
+            ) return
+            src.set(sl, st, sr, sb)
+            dst.set(dl, dt, dr, db)
+            bumpVersion()
+        }
+
         fun setBitmap(b: Bitmap) {
             if (b === bitmap) return
             bitmap = b
+            bumpVersion()
             average = try {
                 val sw = if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) ?: b else b
                 val one = Bitmap.createScaledBitmap(sw, 1, 1, true)

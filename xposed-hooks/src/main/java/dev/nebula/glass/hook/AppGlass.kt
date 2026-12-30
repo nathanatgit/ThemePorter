@@ -76,7 +76,9 @@ class AppGlass : IXposedHookLoadPackage {
         /** The app's header (ZTE's collapsing `AppBarLayout`): gradient glass from the window's top edge. */
         HEADER(false, true),
         /** A docked sheet (the dial pad): gradient glass, clearer at its top. */
-        PANEL(false, true);
+        PANEL(false, true),
+        /** Floating control layered over a mirrored panel (Contacts' `#new_call_button`), drawn stock above it. */
+        OVERLAY(false, true);
 
         /** Drawn under the floating controls in the glass layer. */
         val under: Boolean get() = this == HEADER || this == PANEL
@@ -96,7 +98,9 @@ class AppGlass : IXposedHookLoadPackage {
          * its own, so its lens refracts that window through [backdrop] (never its own window: no recording loop).
          */
         var owner: java.lang.ref.WeakReference<View>? = null
-        var backdrop: WindowBackdrop? = null
+        var backdrop: SnapshotBackdrop? = null
+        /** A snapshot of the owner window was requested (one per panel). */
+        var snapAsked = false
         /** A dialog's dim behind it (ARGB), painted over the backdrop. */
         var veil = 0
         var lens: LensGlass? = null
@@ -192,6 +196,9 @@ class AppGlass : IXposedHookLoadPackage {
     private val raised = WeakHashMap<View, Int>()
     /** Per window (decor): the bottom tab bar's top before its lift (window px) and the lift (px). */
     private val barLifts = WeakHashMap<View, FloatArray>()
+    /** Per window (decor): active lift (px) applied to a docked panel, so overlays above it stay aligned. */
+    private val panelLifts = WeakHashMap<View, Float>()
+    private val scaleBuf = FloatArray(2)
     /** Nubia's frosted bar backdrops (`RealtimeEffectView`): an opaque blurred bitmap behind a tab bar. */
     private val effects = WeakHashMap<View, Boolean>()
     /** Pill drawables measured as neutral (grey / white / black) or not. */
@@ -203,6 +210,7 @@ class AppGlass : IXposedHookLoadPackage {
     private val classNames = HashMap<Class<*>, List<String>>()
     private val mirrors = WeakHashMap<View, GlassMirror>()
     private val layers = WeakHashMap<View, GlassLayer>()
+    private val layersByContent = WeakHashMap<View, GlassLayer>()
     /** The host a mirror is drawing right now: the one time its own `draw` is let through. */
     private var drawingHost: View? = null
     private var drawingRole: Role? = null
@@ -236,11 +244,15 @@ class AppGlass : IXposedHookLoadPackage {
             hookViews()
             hookPopups()
             hookDialogs()
+            if (app.packageName == CONTACTS_PKG) hookContactsDecor(app.classLoader)
             XposedHelpers.findAndHookMethod(Activity::class.java, "onResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(p: MethodHookParam) = guard("app glass resume") {
                     val a = p.thisObject as Activity
                     lastActivity = java.lang.ref.WeakReference(a)
                     HookSettings.attach(a)
+                    a.window?.decorView?.let { d ->
+                        layers[d]?.let { l -> l.noteInteraction(); l.firstBackdropPending = true }
+                    }
                     if (on()) a.window?.let { w ->
                         // The edge glass shows through the system bars instead of their solid colour.
                         w.statusBarColor = Color.TRANSPARENT
@@ -251,7 +263,7 @@ class AppGlass : IXposedHookLoadPackage {
                         when (i.getStringExtra("mode")) {
                             "glass" -> { enabled = true; redrawAll() }
                             "stock" -> { enabled = false; redrawAll() }
-                            "dump" -> lastActivity?.get()?.window?.decorView?.let { dump(it, 0) }
+                            "dump" -> dumpWindows()
                         }
                         Log.i(TAG, "app glass mode=${if (enabled) "glass" else "stock"} night=${lastActivity?.get()?.window?.decorView?.let { isNight(it) }} sys=${GlassSettings.systemNight()} app=${(a.applicationContext.resources.configuration.uiMode and 0x30)}")
                     }
@@ -260,6 +272,54 @@ class AppGlass : IXposedHookLoadPackage {
             Log.i(TAG, "app glass hooks installed in ${app.packageName}")
         } catch (t: Throwable) {
             Log.e(TAG, "app glass hooks failed in ${app.packageName}", t)
+        }
+    }
+
+    private val hookedDecorClasses = HashSet<Class<*>>()
+
+    /**
+     * Contacts' section-header [ItemDecoration.onDrawOver] adds `parent.paddingTop` onto `child.top` (assuming
+     * `paddingTop == 0`). When [padScrollers] gives `ContextMenuRecyclerView` top room to scroll under the glass
+     * header, counter-translate `onDrawOver` by `-room` so `★` and letter headers stay aligned above each section.
+     */
+    private fun hookContactsDecor(cl: ClassLoader) {
+        try {
+            val rvClass = XposedHelpers.findClassIfExists("androidx.recyclerview.widget.RecyclerView", cl) ?: return
+            XposedBridge.hookAllMethods(rvClass, "addItemDecoration", object : XC_MethodHook() {
+                override fun beforeHookedMethod(p: MethodHookParam) = guard("app glass contacts decor attach") {
+                    val rv = p.thisObject as? View ?: return@guard
+                    if ("ContextMenuRecyclerView" !in namesOf(rv.javaClass)) return@guard
+                    val decor = p.args.firstOrNull() ?: return@guard
+                    var owner: Class<*>? = decor.javaClass
+                    while (owner != null && owner != Any::class.java &&
+                        !owner.name.startsWith("androidx.") && !owner.name.startsWith("android.")) {
+                        if (owner.declaredMethods.any { it.name == "onDrawOver" }) break
+                        owner = owner.superclass
+                    }
+                    val cls = owner?.takeIf {
+                        !it.name.startsWith("androidx.") && !it.name.startsWith("android.") &&
+                            it.declaredMethods.any { m -> m.name == "onDrawOver" }
+                    } ?: return@guard
+                    if (!hookedDecorClasses.add(cls)) return@guard
+                    Log.i(TAG, "app glass contacts decor hooked ${cls.name}")
+                    XposedBridge.hookAllMethods(cls, "onDrawOver", object : XC_MethodHook() {
+                        override fun beforeHookedMethod(dp: MethodHookParam) = guard("app glass contacts decor before") {
+                            val list = dp.args.getOrNull(1) as? View ?: return@guard
+                            val room = roomOf[list] ?: return@guard
+                            if (room <= 0) return@guard
+                            val c = dp.args.getOrNull(0) as? Canvas ?: return@guard
+                            dp.setObjectExtra("save", c.save())
+                            c.translate(0f, -room.toFloat())
+                        }
+                        override fun afterHookedMethod(dp: MethodHookParam) = guard("app glass contacts decor after") {
+                            val save = dp.getObjectExtra("save") as? Int ?: return@guard
+                            (dp.args.getOrNull(0) as? Canvas)?.restoreToCount(save)
+                        }
+                    })
+                }
+            })
+        } catch (t: Throwable) {
+            Log.w(TAG, "app glass contacts decor hook", t)
         }
     }
 
@@ -289,8 +349,8 @@ class AppGlass : IXposedHookLoadPackage {
                 val v = p.thisObject as View
                 val t = targets[v]
                 if (t == null) {
-                    // A solid sheet behind a glass panel (the dial pad's one-hand frame).
-                    if (v.id != View.NO_ID && on() && idOf(v) in PLAIN_IDS) { p.result = null; return }
+                    // Solid sheets behind a glass panel (the dial pad's one-hand frame and digits-area backdrop).
+                    if (v.id != View.NO_ID && on() && isDialpadBackdrop(v)) { p.result = null; return }
                     // Inside a bar or field: its own pills (a tab's selection, a field's grey fill) give way to the
                     // glass and the droplet.
                     // Only neutral pills: a coloured one inside a field or bar is a button of its own (Gallery's
@@ -303,21 +363,34 @@ class AppGlass : IXposedHookLoadPackage {
                     val role = drawingRole ?: when {
                         barOf(v) != null -> Role.BAR
                         fieldOf(v) != null -> Role.FIELD
+                        headerOf(v) != null -> Role.HEADER
                         else -> null
                     }
+                    if (role == Role.HEADER && v is ViewGroup && neutral(bg)) { p.result = null; return }
                     if ((bg is GradientDrawable || role == Role.FIELD) &&
                         (role == Role.BUTTON || ((role == Role.BAR || role == Role.FIELD) && neutral(bg))))
                         p.result = null
                     return
                 }
-                if (mirrors[v]?.active == true) { p.result = null; return }
+                if (mirrors[v]?.active == true) {
+                    if (t.role != Role.OVERLAY) p.result = null
+                    return
+                }
                 guard("app glass draw") {
-                    if (!on() || t.role == Role.ACCENT) return@guard
-                    if (drawGlass(v, t, p.args[0] as Canvas)) p.result = null
+                    if (!on() || t.role == Role.ACCENT || t.role == Role.OVERLAY) return@guard
+                    val c = p.args[0] as Canvas
+                    if (!drawGlass(v, t, c)) return@guard
+                    // A menu's or dialog's window root must still run its own background draw: skipping it on the
+                    // root kept the window from ever showing (Settings' bottom sheets). It draws into an empty clip.
+                    if (t.role == Role.MENU || t.role == Role.SHEET) {
+                        p.setObjectExtra("clip", c.save())
+                        c.clipRect(0f, 0f, 0f, 0f)
+                    } else p.result = null
                 }
             }
             override fun afterHookedMethod(p: MethodHookParam) {
                 if (targets.isEmpty()) return
+                (p.getObjectExtra("clip") as? Int)?.let { (p.args[0] as Canvas).restoreToCount(it); return }
                 val v = p.thisObject as View
                 val t = targets[v] ?: return
                 if (t.role != Role.ACCENT) return
@@ -389,8 +462,11 @@ class AppGlass : IXposedHookLoadPackage {
         // A tab bar's droplet follows the finger across the tabs (Kyant's liquid bottom tabs).
         XposedHelpers.findAndHookMethod(ViewGroup::class.java, "dispatchTouchEvent", MotionEvent::class.java, object : XC_MethodHook() {
             override fun beforeHookedMethod(p: MethodHookParam) {
-                if (targets.isEmpty()) return
                 val v = p.thisObject as ViewGroup
+                if (layers.isNotEmpty()) {
+                    try { (layers[v] ?: layersByContent[v])?.noteTouch(p.args[0] as MotionEvent) } catch (_: Throwable) {}
+                }
+                if (targets.isEmpty()) return
                 // A list reaching up under its header: touches in the header's band are the header's.
                 overlaid[v]?.let { band ->
                     val ev = p.args[0] as MotionEvent
@@ -481,11 +557,15 @@ class AppGlass : IXposedHookLoadPackage {
             v is android.widget.TextView && v.background != null && (v.parent as? View)?.let { idOf(it) } in CALC_PAD_IDS -> Role.ACCENT
             id != null && id in ACCENT_IDS -> Role.ACCENT
             id != null && id in PANEL_IDS -> Role.PANEL
+            id != null && id in OVERLAY_IDS -> Role.OVERLAY
             names.any { it == "AppBarLayout" } -> Role.HEADER
+            names.any { it == "Toolbar" } && !hasAncestorName(v, "AppBarLayout") &&
+                v.context.packageName != CALC_PKG -> Role.HEADER
             names.any { it in BAR_CLASSES } || (id != null && id in BAR_IDS) -> Role.BAR
             names.any { it in FIELD_CLASSES } || (id != null && id in FIELD_IDS) -> Role.FIELD
             names.any { it in BUTTON_CLASSES } || (id != null && id in BUTTON_IDS) -> Role.BUTTON
             v is ImageButton && inToolbar(v) -> Role.BUTTON
+            v is android.widget.ImageView && v.isClickable && id != null && id in CALC_TOOLBAR_IDS && inToolbar(v) -> Role.BUTTON
             else -> null
         } ?: return null
         // Nothing inside another control: a search field's mic, a tab bar's items.
@@ -505,6 +585,16 @@ class AppGlass : IXposedHookLoadPackage {
             val pv = p as? View ?: return false
             if (namesOf(pv.javaClass).any { it == "Toolbar" || it == "ActionMenuView" }) return true
             p = pv.parent
+        }
+        return false
+    }
+
+    private fun hasAncestorName(v: View, simpleName: String): Boolean {
+        var p = v.parent
+        var depth = 0
+        while (p is View && depth < 8) {
+            if (namesOf(p.javaClass).any { it == simpleName }) return true
+            p = p.parent; depth++
         }
         return false
     }
@@ -535,6 +625,7 @@ class AppGlass : IXposedHookLoadPackage {
                 if (mirrors[host] !== m || host.rootView !== decor) return@guard
                 val layer = layers[decor]?.takeIf { it.parent === decor } ?: GlassLayer(decor.context, decor, content, ::syncLayer, ::paintLayer).also {
                     layers[decor] = it
+                    layersByContent[content] = it
                     decor.addView(it, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 }
                 (m.parent as? ViewGroup)?.removeView(m)
@@ -549,21 +640,76 @@ class AppGlass : IXposedHookLoadPackage {
         }
     }
 
+    /** True while any glass motion animation in [layer] (springs, press, liquid tabs, droplet, IME ride) is active. */
+    private fun hasActiveGlassAnimation(layer: GlassLayer): Boolean {
+        for (i in 0 until layer.childCount) {
+            val m = layer.getChildAt(i) as? GlassMirror ?: continue
+            if (!m.active) continue
+            val host = m.host
+            if (liquids[host]?.active == true || presses[host]?.active == true) return true
+            docks[host]?.let { d -> if (!d.springs.resting || d.imeAnim) return true }
+            targets[host]?.let { t ->
+                if (t.droplet?.animating == true) return true
+                t.liquid?.let { lt ->
+                    if (lt.touching || !lt.value.resting || !lt.press.resting || !lt.scaleX.resting || !lt.scaleY.resting || !lt.offset.resting || lt.light.active) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     /**
-     * Before every frame of a window: each mirror follows its control (position, size, visibility, alpha, clipping)
-     * and redraws when the content changed (scrolling under it, the control's own state) or it moved.
+     * Before every frame of a window: each mirror follows its control (position, size, visibility, alpha, clipping).
+     * Touch-triggered animations run at the full screen refresh rate (VSync) with no artificial fps cap. After touch
+     * stops, updates continue at screen refresh rate while animations remain active (detected via active glass springs
+     * and continuous dirty frames) up to [TOUCH_HOLD_MAX_MS] (5 s), then run one settle frame and drop to 0 fps idle.
      */
     private fun syncLayer(layer: GlassLayer) {
         val dirty = layer.content.isDirty
         val glassOn = on()
+        val now = android.os.SystemClock.uptimeMillis()
+        val ime = layer.decor.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.ime())?.bottom ?: 0
+        if (layer.lastImeBottom != ime) {
+            if (layer.lastImeBottom >= 0) {
+                layer.noteInteraction(now)
+                layer.touchUpAt = now
+            }
+            layer.lastImeBottom = ime
+        }
+        val glassAnimating = hasActiveGlassAnimation(layer)
+        val sinceUp = now - layer.touchUpAt
+        val inGrace = layer.touchDown || (now - layer.lastTouchAt) <= TOUCH_GRACE_MS
+        val animContinuing = !layer.touchDown && sinceUp <= TOUCH_HOLD_MAX_MS &&
+            (glassAnimating || (dirty && (now - layer.lastDirtyAt) <= ANIM_GAP_MS))
+        if (animContinuing) layer.lastTouchAt = now
+        if (dirty) layer.lastDirtyAt = now
+        val interacting = inGrace || animContinuing || glassAnimating
+        val settle = !interacting && layer.settlePending && (now - layer.lastTouchAt) > TOUCH_GRACE_MS
+        if (settle) layer.settlePending = false
+        val initial = layer.firstBackdropPending && layer.decor.width > 0 && layer.decor.height > 0
+        if (initial) layer.firstBackdropPending = false
+        val liveBackdrop = initial || settle || (dirty && interacting)
+
         if (glassOn) {
-            val now = android.os.SystemClock.uptimeMillis()
-            if (now - (bottomsAt[layer] ?: 0L) > UNDER_CHECK_MS) { bottomsAt[layer] = now; openBottoms(layer.content, layer.decor.height, 0) }
+            val prevOpen = bottomsAt[layer]
+            if ((liveBackdrop || prevOpen == null) && now - (prevOpen ?: 0L) > UNDER_CHECK_MS) {
+                bottomsAt[layer] = now
+                openBottoms(layer.content, layer.decor.height, 0)
+                if (layer.decor.context.packageName == ZSEARCH_PKG) openZSearchTop(layer.content, layer.decor)
+            }
         } else if (unclipped.isNotEmpty() || stretched.isNotEmpty()) restoreBottoms(layer.content)
         layer.backdrop.layoutTo(layer.decor.width + layer.decor.left, layer.decor.height + layer.decor.top)
-        groupButtons(layer)
-        // The bottom edge glass refracts whatever scrolls behind the navigation bar.
-        if (dirty || layer.edgeLens == null) layer.invalidate()
+        if (liveBackdrop || layer.childCount != layer.lastGroupChildCount || now - layer.lastGroupAt > GROUP_IDLE_MS) {
+            layer.lastGroupChildCount = layer.childCount
+            layer.lastGroupAt = now
+            groupButtons(layer)
+        }
+        if (liveBackdrop) layer.backdrop.markDirty()
+        // The bottom edge glass refracts whatever scrolls behind the navigation bar (only while interacting or settling).
+        if (liveBackdrop || layer.edgeLens == null) layer.invalidate()
+        var anyGeometryChanged = false
         var i = layer.childCount - 1
         while (i >= 0) {
             val m = layer.getChildAt(i) as? GlassMirror
@@ -572,97 +718,132 @@ class AppGlass : IXposedHookLoadPackage {
             val host = m.host
             if (mirrors[host] !== m || (host.isAttachedToWindow && host.rootView !== layer.decor)) { layer.removeView(m); continue }
             val st = if (glassOn) style(host).first else null
+            val role = targets[host]?.role
+            val scaledRole = role == Role.PANEL || role == Role.OVERLAY
+            if (scaledRole) cumulativeScale(host, layer.decor, scaleBuf) else { scaleBuf[0] = 1f; scaleBuf[1] = 1f }
+            val sx = scaleBuf[0]
+            val sy = scaleBuf[1]
+            val standaloneToolbar = role == Role.HEADER && namesOf(host.javaClass).any { it == "Toolbar" }
             val show = st != null && st.enabled && host.isAttachedToWindow && host.isShown && host.width > 0 && host.height > 0 &&
-                host.getGlobalVisibleRect(visible)
+                sx > 0.01f && sy > 0.01f &&
+                host.getGlobalVisibleRect(visible) &&
+                (!standaloneToolbar || (host.width >= layer.decor.width * 0.8f && visible.top <= layer.decor.height * 0.15f))
             if (show != m.active) {
                 m.active = show
-                if (!show && targets[host]?.role == Role.HEADER) targets[host]?.let { releaseHeader(it) }
-                if (!show && targets[host]?.role == Role.BAR) targets[host]?.let { releaseBar(it) }
-                if (!show && targets[host]?.role.let { it == Role.BAR || it == Role.PANEL }) {
+                anyGeometryChanged = true
+                if (!show && role == Role.HEADER) targets[host]?.let { releaseHeader(it) }
+                if (!show && role == Role.BAR) targets[host]?.let { releaseBar(it) }
+                if (!show && (role == Role.BAR || role == Role.PANEL || role == Role.OVERLAY)) {
                     unlift(liftedBy.remove(host) ?: host)
-                    if (targets[host]?.role == Role.BAR) barLifts.remove(layer.decor)
+                    if (role == Role.BAR) barLifts.remove(layer.decor)
+                    if (role == Role.PANEL) panelLifts.remove(layer.decor)
                 }
                 // Nubia's bar backdrop beside a bar is drawn (or not) by the new rule.
-                (host.parent as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) g.getChildAt(i).let { if (effects[it] == true) it.invalidate() } }
+                (host.parent as? ViewGroup)?.let { g -> for (k in 0 until g.childCount) g.getChildAt(k).let { if (effects[it] == true) it.invalidate() } }
                 // Measured again: the control may have changed colour or shape while hidden.
                 m.accent = null
                 shadowOff(m, show)
                 // Its children's recordings are kept and reused: re-record them all so the parts the mirror leaves
                 // out (Nubia's bar effect, inner pills) or puts back are drawn again under the new rules.
                 invalidateTree(host)
+                if (show) {
+                    layer.noteInteraction(now)
+                    layer.touchUpAt = now
+                    layer.backdrop.markDirty()
+                }
             }
-            if (targets[host]?.role == Role.FIELD) {
+            if (role == Role.FIELD) {
                 if (st == null || !st.enabled) undock(host)
                 else if (docks[host] != null) placeDock(host, layer)
                 else if (host.isShown && host.width > 0) dockField(host, layer)
             }
             if (!show) { if (m.visibility != View.GONE) m.visibility = View.GONE; continue }
             if (m.visibility != View.VISIBLE) m.visibility = View.VISIBLE
-            when (targets[host]?.role) {
+            when (role) {
                 Role.BAR -> liftBar(host, layer)
-                Role.PANEL -> liftPanel(host, layer)
+                Role.PANEL -> liftPanel(host, layer, sy)
+                Role.OVERLAY -> liftOverlay(host, layer)
                 else -> {}
             }
             host.getLocationInWindow(loc)
-            val header = targets[host]?.role == Role.HEADER
+            val header = role == Role.HEADER
             // Frame in window px: a header runs from the window's top edge (behind the status bar) to its visible
             // bottom; anything else is the control plus the shadow margin.
             val group = groupOf[host]
             val state = if (group == null) 0 else if (group.members[0] === host) 1 else 2
             val u = group?.union?.takeIf { state == 1 }
+            val sw = (host.width * sx).roundToInt()
+            val sh = (host.height * sy).roundToInt()
             val x = if (header) 0 else (u?.left ?: loc[0]) - m.margin
             val y = if (header) 0 else (u?.top ?: loc[1]) - m.margin
-            val w = if (header) layer.decor.width else (u?.width() ?: host.width) + 2 * m.margin
-            val h = if (header) visible.bottom else (u?.height() ?: host.height) + 2 * m.margin
+            val w = if (header) layer.decor.width else (u?.width() ?: sw) + 2 * m.margin
+            val h = if (header) visible.bottom else (u?.height() ?: sh) + 2 * m.margin
             m.ox = (loc[0] - x).toFloat()
             m.oy = (loc[1] - y).toFloat()
             m.fw = w
             m.fh = h
-            // The bar sits over scrolling content: it refracts every frame. Buttons and fields (mostly over a still
-            // header) follow content changes at most every BACKDROP_MS, plus one catch-up once it stops; their own
-            // changes (press, text, icon) and moves redraw them at once.
-            var changed = host.isDirty
-            if (state != m.groupState) { m.groupState = state; changed = true }
+            // Own control changes (press, text, icon) and active touch-triggered animations run at the full screen
+            // refresh rate (shared WindowBackdrop records content once per frame). Idle screens stay at 0 fps.
+            var changed = host.isDirty || m.drawnAt == 0L || liveBackdrop
+            if (sx != m.hostScaleX || sy != m.hostScaleY) {
+                m.hostScaleX = sx
+                m.hostScaleY = sy
+                changed = true
+                anyGeometryChanged = true
+            }
+            if (state != m.groupState) { m.groupState = state; changed = true; anyGeometryChanged = true }
             // A grouped button is drawn by its group's first one: its press / icon changes redraw that one.
             if (state == 2 && host.isDirty) group?.members?.get(0)?.let { mirrors[it]?.invalidate() }
-            if (dirty) {
-                val now = android.os.SystemClock.uptimeMillis()
-                if (targets[host]?.role == Role.BAR || now - m.drawnAt >= BACKDROP_MS) changed = true
-                else if (!m.catchUp) {
-                    m.catchUp = true
-                    m.postDelayed({ m.catchUp = false; m.invalidate() }, BACKDROP_MS)
-                }
-            }
             if (m.width != w || m.height != h) {
                 m.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
                 m.layout(0, 0, w, h)
                 changed = true
+                anyGeometryChanged = true
             }
             if (header) {
                 // Only the visible part of a collapsing header is drawn (its collapsed-away title stays hidden).
                 val hc = Rect(visible.left - x, visible.top - y, visible.right - x, visible.bottom - y)
                 if (hc != m.hostClip) { m.hostClip = hc; changed = true }
             }
-            if (header && targets[host]?.let { syncHeader(host, it) } == true) changed = true
+            if (header && targets[host]?.let { syncHeader(host, it, liveBackdrop || it.underAt == 0L) } == true) changed = true
             targets[host]?.takeIf { it.role == Role.BAR }?.let { bt ->
-                val now = android.os.SystemClock.uptimeMillis()
-                if (now - bt.underAt > UNDER_CHECK_MS) { bt.underAt = now; contentUnderBar(host, bt) }
+                if ((liveBackdrop || bt.underAt == 0L) && now - bt.underAt > UNDER_CHECK_MS) {
+                    bt.underAt = now
+                    contentUnderBar(host, bt)
+                }
             }
             if (x != m.x0 || y != m.y0) {
                 m.x0 = x; m.y0 = y
                 m.translationX = x.toFloat(); m.translationY = y.toFloat()
                 changed = true
+                anyGeometryChanged = true
             }
             var a = 1f
             var pv: View? = host
             while (pv != null && pv !== layer.decor) { a *= pv.alpha; pv = pv.parent as? View }
             if (m.alpha != a) m.alpha = a
             // Partly scrolled out of its parent: clip the glass to what is visible of the control.
-            val full = header || u != null || (visible.width() >= host.width && visible.height() >= host.height)
-            val clip = if (full) null else Rect(visible.left - x, visible.top - y, visible.right - x, visible.bottom - y)
+            // Lifting a panel above its own wrapper (DialpadView) makes getGlobalVisibleRect clip the lifted top band
+            // off the glass card; restore the portion attributable to our own upward lift while keeping real horizontal
+            // (ViewPager2 swipe) and bottom clipping intact.
+            if (role == Role.PANEL) {
+                val liftPx = -(lifted[host] ?: 0f)
+                if (liftPx > 0f && visible.top > loc[1] && visible.top - loc[1] <= liftPx + 4f) {
+                    visible.top = loc[1].coerceAtLeast(0)
+                }
+            }
+            val full = header || u != null || (visible.width() >= sw - 2 && visible.height() >= sh - 2)
+            val clip = if (full) null else Rect(
+                if (visible.left <= loc[0] + 1) 0 else visible.left - x,
+                if (visible.top <= loc[1] + 1) 0 else visible.top - y,
+                if (visible.right >= loc[0] + sw - 1) w else visible.right - x,
+                if (visible.bottom >= loc[1] + sh - 1) h else visible.bottom - y,
+            )
             if (clip != m.clipBounds) m.clipBounds = clip
             if (changed) m.invalidate()
         }
+        syncOverlays(layer)
+        if (liveBackdrop || anyGeometryChanged || now - layer.lastGroupAt < 50L) alignRows(layer)
     }
 
     private fun invalidateTree(v: View) {
@@ -672,6 +853,7 @@ class AppGlass : IXposedHookLoadPackage {
 
     /** The control's own elevation shadow (drawn from its outline even when it draws nothing) is hidden under glass. */
     private fun shadowOff(m: GlassMirror, off: Boolean) {
+        if (targets[m.host]?.role == Role.OVERLAY) return
         val h = m.host
         if (off && m.savedShadow == null) {
             m.savedShadow = intArrayOf(h.outlineAmbientShadowColor, h.outlineSpotShadowColor)
@@ -695,6 +877,7 @@ class AppGlass : IXposedHookLoadPackage {
         when (t.role) {
             Role.HEADER -> { paintHeader(m, host, t, c, dp, st, night); return }
             Role.PANEL -> { paintPanel(m, host, t, c, dp, st, night); return }
+            Role.OVERLAY -> { drawHost(m, host, t, c); return }
             else -> Unit
         }
         if (!shapeOf(host, t, dp)) return
@@ -703,9 +886,13 @@ class AppGlass : IXposedHookLoadPackage {
         if (group != null && group.members[0] !== host) return
         if (group != null) {
             host.getLocationInWindow(loc)
-            t.rect.set((group.union.left - loc[0]).toFloat() + dp, (group.union.top - loc[1]).toFloat() + dp,
-                (group.union.right - loc[0]).toFloat() - dp, (group.union.bottom - loc[1]).toFloat() - dp)
-            val rr = t.rect.height() / 2f
+            val ra = rowAlign[host]
+            val bh = ra?.height ?: (BUTTON_DIAM_DP * dp)
+            val rr = bh / 2f
+            val cy = (ra?.centerY ?: group.union.exactCenterY()) - loc[1]
+            val left = min((group.union.left - loc[0]).toFloat() + dp, group.firstCx - rr - loc[0])
+            val right = max((group.union.right - loc[0]).toFloat() - dp, group.lastCx + rr - loc[0])
+            t.rect.set(left, cy - rr, right, cy + rr)
             t.radii.fill(rr); t.r4.fill(rr)
         }
         val bar = t.role == Role.BAR && compactBar(host, t, dp)
@@ -764,15 +951,19 @@ class AppGlass : IXposedHookLoadPackage {
             } finally { drawingHost = null; drawingRole = null }
         } else {
             if (t.role == Role.BAR) { c.translate(m.ox, m.oy); drawDroplet(host, t, c, dp, night); c.translate(-m.ox, -m.oy) }
-            if (group != null) drawGroupHosts(m, group, c) else drawHost(m, host, t, c)
+            if (group != null) drawGroupHosts(m, group, t, c) else drawHost(m, host, t, c)
         }
         c.restoreToCount(outer)
     }
 
     /** Toolbar buttons that touch (their circles drawn side by side), drawn as one capsule; [union] in window px. */
-    private class Group(val members: List<View>, val union: Rect)
+    private class Group(val members: List<View>, val union: Rect, val firstCx: Float, val lastCx: Float)
     private val groupOf = WeakHashMap<View, Group>()
     private val groupRects = HashMap<View, Rect>()
+    /** Same-row height & vertical-centre alignment (window px) for buttons, pills, fields, and bars sharing a row. */
+    private class RowAlign(val height: Float, val centerY: Float)
+    private val rowAlign = WeakHashMap<View, RowAlign>()
+    private class RowItem(val host: View, val role: Role, val left: Float, val right: Float, val cy: Float)
 
     /**
      * iOS 26 groups neighbouring toolbar buttons in one glass capsule. Neutral round toolbar buttons of the same row
@@ -799,7 +990,9 @@ class AppGlass : IXposedHookLoadPackage {
             if (run.size < 2) return
             val u = Rect(groupRects[run[0]]!!)
             for (h in run) u.union(groupRects[h]!!)
-            val g = Group(run, u)
+            val firstCx = groupRects[run.first()]!!.exactCenterX()
+            val lastCx = groupRects[run.last()]!!.exactCenterX()
+            val g = Group(run, u, firstCx, lastCx)
             for (h in run) groupOf[h] = g
         }
         for (k in 1 until hosts.size) {
@@ -813,31 +1006,124 @@ class AppGlass : IXposedHookLoadPackage {
         close()
     }
 
+    /**
+     * Unifies height and vertical centre for controls sitting side-by-side in the same horizontal row:
+     * circle buttons, grouped button pills, search fields, and bars sharing a row all match the unified circle
+     * diameter ([BUTTON_DIAM_DP]) and align to the same vertical centre.
+     */
+    private fun alignRows(layer: GlassLayer) {
+        val dp = layer.resources.displayMetrics.density
+        val diam = BUTTON_DIAM_DP * dp
+        val items = ArrayList<RowItem>(8)
+        for (i in 0 until layer.childCount) {
+            val m = layer.getChildAt(i) as? GlassMirror ?: continue
+            val h = m.host
+            rowAlign.remove(h)
+            if (!m.active || h in pendingDocks || !h.isShown || h.width <= 0 || h.height <= 0) continue
+            val role = targets[h]?.role ?: continue
+            if (role != Role.BUTTON && role != Role.FIELD && role != Role.BAR) continue
+            val g = groupOf[h]
+            if (g != null && g.members[0] !== h) continue
+            if (g != null) {
+                items.add(RowItem(h, Role.BUTTON, g.union.left.toFloat(), g.union.right.toFloat(), g.union.exactCenterY()))
+                continue
+            }
+            h.getLocationInWindow(loc)
+            if (role == Role.BUTTON) {
+                val disc = discOf(h)
+                if (disc != null) {
+                    posIn(h, disc, tabPos)
+                    val cx = loc[0] + tabPos[0] + disc.width / 2f
+                    val cy = loc[1] + tabPos[1] + disc.height / 2f
+                    items.add(RowItem(h, role, cx - diam / 2f, cx + diam / 2f, cy))
+                } else {
+                    val cx = loc[0] + h.width / 2f
+                    val cy = loc[1] + h.height / 2f
+                    val hw = if (h.width.toFloat() / h.height < 1.35f && h.height.toFloat() / h.width < 1.35f) diam / 2f else h.width / 2f
+                    items.add(RowItem(h, role, cx - hw, cx + hw, cy))
+                }
+            } else {
+                items.add(RowItem(h, role, loc[0].toFloat(), (loc[0] + h.width).toFloat(), loc[1] + h.height / 2f))
+            }
+        }
+        val tol = ROW_ALIGN_TOL_DP * dp
+        val overlapTol = 8 * dp
+        val visited = BooleanArray(items.size)
+        for (i in items.indices) {
+            if (visited[i]) continue
+            val cluster = ArrayList<RowItem>(4)
+            val queue = ArrayDeque<Int>()
+            visited[i] = true
+            queue.add(i)
+            while (queue.isNotEmpty()) {
+                val cur = items[queue.removeFirst()]
+                cluster.add(cur)
+                for (j in items.indices) {
+                    if (visited[j]) continue
+                    val other = items[j]
+                    val sameY = abs(cur.cy - other.cy) <= tol
+                    val sideBySide = cur.right <= other.left + overlapTol || other.right <= cur.left + overlapTol
+                    if (sameY && sideBySide) {
+                        visited[j] = true
+                        queue.add(j)
+                    }
+                }
+            }
+            if (cluster.size < 2) continue
+            // Anchor vertical centre to a bar if present, else average of buttons (or all items).
+            val bar = cluster.firstOrNull { it.role == Role.BAR }
+            val buttons = cluster.filter { it.role == Role.BUTTON }
+            val rowCy = when {
+                bar != null -> bar.cy
+                buttons.isNotEmpty() -> buttons.sumOf { it.cy.toDouble() }.toFloat() / buttons.size
+                else -> cluster.sumOf { it.cy.toDouble() }.toFloat() / cluster.size
+            }
+            val align = RowAlign(diam, rowCy)
+            for (it in cluster) rowAlign[it.host] = align
+        }
+        for (i in 0 until layer.childCount) {
+            val m = layer.getChildAt(i) as? GlassMirror ?: continue
+            val ra = rowAlign[m.host]
+            val sig = if (ra == null) 0L else (ra.height.roundToInt().toLong() shl 32) or (ra.centerY.roundToInt().toLong() and 0xffffffffL)
+            if (sig != m.rowSig) {
+                m.rowSig = sig
+                if (m.active) m.invalidate()
+            }
+        }
+    }
+
     /** A pressed button of a group lights its own part of the capsule (the capsule does not swell). */
     private fun drawGroupLights(m: GlassMirror, g: Group, c: Canvas, dp: Float, night: Boolean) {
         val fx = g.union.left - m.margin
         val fy = g.union.top - m.margin
+        val bh = rowAlign[g.members[0]]?.height ?: (BUTTON_DIAM_DP * dp)
+        val r = bh / 2f
+        val cy = (rowAlign[g.members[0]]?.centerY ?: g.union.exactCenterY()) - fy
         for (h in g.members) {
             val lp = liquids[h]?.takeIf { it.active } ?: continue
             h.getLocationInWindow(loc)
             val ox = (loc[0] - fx).toFloat()
             val oy = (loc[1] - fy).toFloat()
-            groupLightRect.set(ox + dp, oy + dp, ox + h.width - dp, oy + h.height - dp)
-            groupLightRadii.fill(groupLightRect.height() / 2f)
+            val cx = ox + h.width / 2f
+            groupLightRect.set(cx - r, cy - r, cx + r, cy + r)
+            groupLightRadii.fill(r)
             drawLight(c, groupLightRect, groupLightRadii, lp.light, lp.touchX + ox, lp.touchY + oy, night)
         }
     }
     private val groupLightRect = RectF()
     private val groupLightRadii = FloatArray(8)
 
-    /** Every button of a group at its own place in the group's mirror. */
-    private fun drawGroupHosts(m: GlassMirror, g: Group, c: Canvas) {
+    /** Every button of a group at its own place in the group's mirror, aligned with the group's vertical centre. */
+    private fun drawGroupHosts(m: GlassMirror, g: Group, t: Target, c: Canvas) {
         val fx = g.union.left - m.margin
         val fy = g.union.top - m.margin
+        val groupCy = t.rect.centerY() + m.oy
         for (h in g.members) {
             h.getLocationInWindow(loc)
+            val naturalCy = (loc[1] - fy) + h.height / 2f
+            val dy = groupCy - naturalCy
             val save = c.save()
-            c.translate((loc[0] - fx - h.scrollX).toFloat(), (loc[1] - fy - h.scrollY).toFloat())
+            c.translate((loc[0] - fx - h.scrollX).toFloat(), (loc[1] - fy - h.scrollY).toFloat() + dy)
             drawingHost = h
             drawingRole = Role.BUTTON
             try { h.draw(c) } finally { drawingHost = null; drawingRole = null; c.restoreToCount(save) }
@@ -848,7 +1134,14 @@ class AppGlass : IXposedHookLoadPackage {
     private fun drawHost(m: GlassMirror, host: View, t: Target, c: Canvas) {
         val save = c.save()
         m.hostClip?.let { c.clipRect(it) }
-        c.translate(m.ox - host.scrollX, m.oy - host.scrollY)
+        val dy = if (rowAlign[host] != null && (t.role == Role.BUTTON || t.role == Role.FIELD || t.role == Role.BAR)) {
+            val naturalCy = discOf(host)?.let { d -> posIn(host, d, tabPos); tabPos[1] + d.height / 2f } ?: (host.height / 2f)
+            t.rect.centerY() - naturalCy
+        } else 0f
+        val sx = m.hostScaleX
+        val sy = m.hostScaleY
+        c.translate(m.ox - host.scrollX * sx, m.oy - host.scrollY * sy + dy)
+        if (sx != 1f || sy != 1f) c.scale(sx, sy)
         drawingHost = host
         drawingRole = t.role
         try { host.draw(c) } finally { drawingHost = null; drawingRole = null; c.restoreToCount(save) }
@@ -864,7 +1157,7 @@ class AppGlass : IXposedHookLoadPackage {
      * [fromTop] (else bottom) edge and fading to clear over the far 55 % ([dense] keeps the whole of it dense).
      */
     private fun edgeGlass(c: Canvas, glass: View, lens: LensGlass, backdrop: View?, rect: RectF, colour: Int, fromTop: Boolean,
-                          dp: Float, st: GlassStyle, night: Boolean, hold: Float = 0.45f) {
+                          dp: Float, st: GlassStyle, night: Boolean, hold: Float = 0.45f, tintAlpha: Int = EDGE_TINT_ALPHA) {
         val save = c.saveLayer(rect, null)
         Looks.style(lens, Surface.SYSTEM_APPS, dp, 0f, night, st = st)
         lens.cornerRadii4 = ZERO4
@@ -879,7 +1172,7 @@ class AppGlass : IXposedHookLoadPackage {
         val rgb = colour and 0xFFFFFF
         gradient.xfermode = null
         gradient.shader = android.graphics.LinearGradient(0f, edge, 0f, far,
-            intArrayOf((if (drawn) EDGE_TINT_ALPHA else 0xF0) shl 24 or rgb, (0x40 shl 24) or rgb, rgb),
+            intArrayOf((if (drawn) tintAlpha else 0xF0) shl 24 or rgb, ((tintAlpha / 3).coerceIn(0, 0x40) shl 24) or rgb, rgb),
             floatArrayOf(0f, min(0.9f, hold + 0.1f), 1f), android.graphics.Shader.TileMode.CLAMP)
         c.drawRect(rect, gradient)
         // Fade the blur itself out toward the far side: the edge is frosted, the inner side clear.
@@ -942,11 +1235,20 @@ class AppGlass : IXposedHookLoadPackage {
      * Every frame a header shows: its page titles move into its mirror, and the list below it is given the header's
      * toolbar band to scroll up into (under the glass). True when the titles moved or changed.
      */
-    private fun syncHeader(host: View, t: Target): Boolean {
+    private fun syncHeader(host: View, t: Target, checkUnder: Boolean): Boolean {
         val parent = host.parent as? ViewGroup ?: return false
-        val titles = t.titles ?: ArrayList<View>().also { list ->
+        val standaloneToolbar = namesOf(host.javaClass).any { it == "Toolbar" }
+        val titles = t.titles?.takeIf { it.isNotEmpty() } ?: ArrayList<View>().also { list ->
             for (i in 0 until parent.childCount) parent.getChildAt(i).let { if (idOf(it) in TITLE_IDS) list.add(it) }
-            t.titles = list
+            if (list.isEmpty() && standaloneToolbar && host is ViewGroup) {
+                for (i in 0 until host.childCount) {
+                    val ch = host.getChildAt(i)
+                    if (ch is android.widget.TextView && ch !is android.widget.Button && targets[ch] == null && !ch.text.isNullOrEmpty()) {
+                        list.add(ch)
+                    }
+                }
+            }
+            if (list.isNotEmpty() || !standaloneToolbar) t.titles = list
         }
         var sig = 17L
         for (tv in titles) {
@@ -958,7 +1260,7 @@ class AppGlass : IXposedHookLoadPackage {
         // A title picker in the toolbar (an album spinner) follows the collapsed title to the centre.
         if (!t.pickerTried) {
             t.pickerTried = true
-            val bar = findById(host, TOOLBAR_ID, 0) as? ViewGroup
+            val bar = (if (standaloneToolbar) host else findById(host, TOOLBAR_ID, 0)) as? ViewGroup
             if (bar != null) for (i in 0 until bar.childCount) {
                 val ch = bar.getChildAt(i)
                 if (hasSpinner(ch, 0)) { t.picker = ch; break }
@@ -971,8 +1273,10 @@ class AppGlass : IXposedHookLoadPackage {
                 if (abs(pk.translationX - dx) > 0.5f) pk.translationX = dx
             }
         }
-        val now = android.os.SystemClock.uptimeMillis()
-        if (now - t.underAt > UNDER_CHECK_MS) { t.underAt = now; scrollUnder(host, t, parent) }
+        if (checkUnder) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - t.underAt > UNDER_CHECK_MS) { t.underAt = now; scrollUnder(host, t, parent) }
+        }
         val changed = sig != t.titleSig
         t.titleSig = sig
         return changed
@@ -984,7 +1288,8 @@ class AppGlass : IXposedHookLoadPackage {
      * their top with `clipToPadding` off, so rows rest where they did and slide up under the title glass.
      */
     private fun scrollUnder(host: View, t: Target, parent: ViewGroup) {
-        val bar = t.toolbar ?: findById(host, TOOLBAR_ID, 0)?.also { t.toolbar = it } ?: return
+        val standaloneToolbar = namesOf(host.javaClass).any { it == "Toolbar" }
+        val bar = t.toolbar ?: (if (standaloneToolbar) host else findById(host, TOOLBAR_ID, 0))?.also { t.toolbar = it } ?: return
         val band = bar.height
         if (band <= 0) return
         var c = t.under?.get()
@@ -994,6 +1299,13 @@ class AppGlass : IXposedHookLoadPackage {
                 if (ch === host || ch.visibility != View.VISIBLE || idOf(ch) in TITLE_IDS) continue
                 if (ch.layoutParams !is ViewGroup.MarginLayoutParams || ch.height < parent.height / 3) continue
                 if (abs(ch.top - host.bottom) > 2) continue
+                // Only content that starts with a list: fixed rows at its top (Settings' WLAN switch bar) would land
+                // under the toolbar's buttons with no room above them. A standalone Toolbar's ViewPager (Clock) may
+                // offset its list pages below a top dial while still scrolling them up to the toolbar.
+                val pagerOk = standaloneToolbar &&
+                    namesOf(ch.javaClass).any { it == "ViewPager" || it == "ViewPager2" } &&
+                    hasScroller(ch, 0, UNDER_DEPTH)
+                if (!pagerOk && !hasScrollerAtTop(ch, 0, UNDER_DEPTH)) return
                 c = ch
                 break
             }
@@ -1004,8 +1316,27 @@ class AppGlass : IXposedHookLoadPackage {
             lp.topMargin = t.underMargin - band
             c.layoutParams = lp
             overlaid[c] = band
+        } else {
+            val pagerOk = standaloneToolbar &&
+                namesOf(c.javaClass).any { it == "ViewPager" || it == "ViewPager2" } &&
+                hasScroller(c, 0, UNDER_DEPTH)
+            if (!pagerOk && !hasScrollerAtTop(c, 0, UNDER_DEPTH)) {
+                // Fixed rows appeared at its top since: it goes back below the header.
+                releaseUnder(t)
+                return
+            }
         }
         val cg = c as? ViewGroup ?: return
+        if (standaloneToolbar && namesOf(cg.javaClass).any { it == "ViewPager" || it == "ViewPager2" } && !hasScrollerAtTop(cg, 0, UNDER_DEPTH)) {
+            if (padded[cg] == null) {
+                padded[cg] = cg.paddingTop
+                roomOf[cg] = band
+                cg.setPadding(cg.paddingLeft, cg.paddingTop + band, cg.paddingRight, cg.paddingBottom)
+                cg.clipToPadding = false
+                cg.clipChildren = false
+            }
+            return
+        }
         padScrollers(cg, cg, band, 0, 0)
     }
 
@@ -1076,11 +1407,51 @@ class AppGlass : IXposedHookLoadPackage {
         }
     }
 
-    private fun hasScrollerAtTop(v: View, depth: Int): Boolean {
-        if (v.visibility == View.GONE || depth > 4) return false
+    /** True when [v] has no visible content or chrome (e.g. a collapsed search wrapper or a blank spacer View). */
+    private fun isEmptySpacer(v: View): Boolean {
+        if (v.visibility != View.VISIBLE || v.height <= 0 || v.width <= 0) return true
+        if (v is ViewGroup) {
+            val bg = v.background
+            if (bg != null && bg.opacity != android.graphics.PixelFormat.TRANSPARENT) return false
+            for (i in 0 until v.childCount) if (!isEmptySpacer(v.getChildAt(i))) return false
+            return true
+        }
+        if (v.isClickable || v is android.widget.TextView || v is android.widget.ImageView ||
+            v is android.widget.ProgressBar || v is android.widget.CompoundButton) return false
+        val bg = v.background
+        return bg == null || bg.opacity == android.graphics.PixelFormat.TRANSPARENT
+    }
+
+    private fun hasScroller(v: View, depth: Int, maxDepth: Int = 6): Boolean {
+        if (v.visibility == View.GONE || depth > maxDepth) return false
         if (v !is ViewGroup || v is android.widget.HorizontalScrollView) return false
         if (namesOf(v.javaClass).any { it == "RecyclerView" || it == "AbsListView" || it == "ScrollView" || it == "NestedScrollView" }) return true
-        for (i in 0 until v.childCount) { val ch = v.getChildAt(i); if (ch.top <= 2 && hasScrollerAtTop(ch, depth + 1)) return true }
+        for (i in 0 until v.childCount) if (hasScroller(v.getChildAt(i), depth + 1, maxDepth)) return true
+        return false
+    }
+
+    private fun hasScrollerAtTop(v: View, depth: Int, maxDepth: Int = 4): Boolean {
+        if (v.visibility == View.GONE || depth > maxDepth) return false
+        if (v !is ViewGroup || v is android.widget.HorizontalScrollView) return false
+        if (namesOf(v.javaClass).any { it == "RecyclerView" || it == "AbsListView" || it == "ScrollView" || it == "NestedScrollView" }) return true
+        val spacerMax = (48 * v.resources.displayMetrics.density).toInt()
+        for (i in 0 until v.childCount) {
+            val ch = v.getChildAt(i)
+            if (ch.visibility == View.GONE) continue
+            if (ch.top <= 2) {
+                if (hasScrollerAtTop(ch, depth + 1, maxDepth)) return true
+            } else if (ch.top <= spacerMax) {
+                // Allow a scroller right beneath blank spacers (e.g. Settings homepage's 22 px #search_bottom after
+                // docking its search bar), while still rejecting real fixed headers like WLAN's switch bar.
+                var onlySpacersAbove = true
+                for (j in 0 until v.childCount) {
+                    val sib = v.getChildAt(j)
+                    if (sib === ch || sib.visibility == View.GONE) continue
+                    if (sib.top < ch.top && !isEmptySpacer(sib)) { onlySpacersAbove = false; break }
+                }
+                if (onlySpacersAbove && hasScrollerAtTop(ch, depth + 1, maxDepth)) return true
+            }
+        }
         return false
     }
 
@@ -1223,12 +1594,29 @@ class AppGlass : IXposedHookLoadPackage {
                 dk.padL = host.paddingLeft; dk.padR = host.paddingRight
                 val inset = (DOCK_INSET_DP * dp).toInt()
                 host.setPadding(dk.padL + inset, host.paddingTop, dk.padR + inset, host.paddingBottom)
-                focused?.requestFocus()
+                if (focused != null) {
+                    focused.requestFocus()
+                    if (focused.onCheckIsTextEditor()) {
+                        focused.post {
+                            guard("app glass dock ime") {
+                                if (focused.hasFocus() && focused.isShown) {
+                                    val imm = focused.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                                    imm?.showSoftInput(focused, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                                }
+                            }
+                        }
+                    }
+                }
                 // Its children keep what they last recorded in the page (the field's grey plate, drawn before the
                 // mirror took over): re-record them all inside the mirror, where those plates give way to the glass.
                 invalidateTree(host)
                 // The list that had been raised under the field goes back; it is laid out again without the field.
                 unraise(parent)
+                // Re-check any header in this window right away so a list uncovered by docking scrolls under it.
+                for (k in 0 until layer.childCount) {
+                    val hm = layer.getChildAt(k) as? GlassMirror ?: continue
+                    targets[hm.host]?.takeIf { it.role == Role.HEADER }?.let { it.underAt = 0L }
+                }
                 placeDock(host, layer)
             }
         }
@@ -1244,14 +1632,17 @@ class AppGlass : IXposedHookLoadPackage {
         if (!d.parent.isAttachedToWindow) { undock(host); return }
         val root = layer.decor
         val dp = host.resources.displayMetrics.density
-        // Its old place may be empty now (zero height): only whether it shows counts; a page sliding away takes the
-        // field with it through translationX below.
-        val vis = if (d.parent.isShown) View.VISIBLE else View.INVISIBLE
+        // Its old place may be empty now (zero height): only whether it is visible inside content counts (ignoring
+        // window-stop visibility so the frame stays VISIBLE when the activity resumes and auto-focuses an EditText);
+        // a page sliding away takes the field with it through translationX below.
+        val vis = if (visibleInContent(d.parent, layer.content)) View.VISIBLE else View.INVISIBLE
         // A wrap-content parent can grow once the field has left (Settings' search box filled the screen and pushed
-        // the list out): it is held at what is left of it, nothing when only small bits remain (a mic).
-        if (d.parentLpH == null && d.parent.height > d.parentH0 + 2) {
+        // the list out): it is held at what is left of it, nothing when only small bits remain (a mic). Never clamp a
+        // full-page / MATCH_PARENT / scrollable parent (Messages' list container grows when scrollUnder lifts it, and
+        // clamping it chopped 265 px off the bottom behind the docked search bar).
+        if (d.parentLpH == null && d.parentH0 <= root.height / 3 && d.parent.height > d.parentH0 + 2) {
             val plp = d.parent.layoutParams
-            if (plp != null) {
+            if (plp != null && plp.height != ViewGroup.LayoutParams.MATCH_PARENT && !hasScroller(d.parent, 0)) {
                 var keep = false
                 for (i in 0 until d.parent.childCount) d.parent.getChildAt(i).let { if (it.visibility == View.VISIBLE && it.width > root.width / 4) keep = true }
                 d.parentLpH = plp.height
@@ -1326,7 +1717,7 @@ class AppGlass : IXposedHookLoadPackage {
         }
         d.gap = DOCK_GAP_DP * dp
         if (ime <= nav) { d.closedCy = cy; lastDockCy[root] = cy }
-        val bottom = (contentBottom - (cy + h / 2f)).toInt().coerceAtLeast(0)
+        val bottom = (contentBottom - (cy + h / 2f)).roundToInt().coerceAtLeast(0)
         val flp = d.frame.layoutParams as? ViewGroup.MarginLayoutParams ?: return
         val hlp = host.layoutParams as? ViewGroup.MarginLayoutParams ?: return
         if (flp.bottomMargin != bottom || hlp.rightMargin != right || hlp.height != h) {
@@ -1336,6 +1727,16 @@ class AppGlass : IXposedHookLoadPackage {
             d.frame.layoutParams = flp
             host.layoutParams = hlp
         }
+    }
+
+    /** True while [v] and every ancestor up to [content] is [View.VISIBLE] (ignores window stop/background visibility). */
+    private fun visibleInContent(v: View, content: View): Boolean {
+        var cur: View? = v
+        while (cur != null && cur !== content) {
+            if (cur.visibility != View.VISIBLE) return false
+            cur = cur.parent as? View
+        }
+        return cur === content
     }
 
     private val obstacleRect = Rect()
@@ -1483,6 +1884,49 @@ class AppGlass : IXposedHookLoadPackage {
      * into a solid strip: the rows run on under the bottom glass ([clipToPadding] off; the padding stays, so the last
      * row still rests above the bar).
      */
+    /**
+     * Global Search (`com.zte.mifavor.zsearch`) has no AppBarLayout/Toolbar header; after [dockField] moves its top
+     * search bar to the bottom, its results container (`SearchMainAtyLayout` / `GsMainLayout` / `GSRecyclerView`) still
+     * clipped abruptly below the status bar. Unclip it and let the scroller reach behind the status bar so cards glide
+     * smoothly under [paintLayer]'s top gradient blur.
+     */
+    private fun openZSearchTop(content: View, decor: View) {
+        val statusH = decor.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.statusBars())?.top ?: 0
+        if (statusH <= 0) return
+        val g = content as? ViewGroup ?: return
+        unclipTopSearch(g, statusH, 0)
+    }
+
+    private fun unclipTopSearch(g: ViewGroup, statusH: Int, depth: Int) {
+        if (depth > 8) return
+        val names = namesOf(g.javaClass)
+        if (names.any { it == "SearchMainAtyLayout" || it == "GsMainLayout" }) {
+            if (g.clipToPadding) g.clipToPadding = false
+            if (g.clipChildren) g.clipChildren = false
+            if (names.any { it == "SearchMainAtyLayout" } && g.paddingTop > 0 && padded[g] == null) {
+                padded[g] = g.paddingTop
+                g.setPadding(g.paddingLeft, 0, g.paddingRight, g.paddingBottom)
+            }
+        }
+        val isScroller = g !is android.widget.HorizontalScrollView &&
+            names.any { it == "GSRecyclerView" || it == "RecyclerView" || it == "ScrollView" || it == "NestedScrollView" }
+        if (isScroller) {
+            if (g.clipToPadding) g.clipToPadding = false
+            if (g.clipChildren) g.clipChildren = false
+            if (padded[g] == null) {
+                padded[g] = g.paddingTop
+                val wantTop = statusH + (12 * g.resources.displayMetrics.density).toInt()
+                roomOf[g] = wantTop
+                g.setPadding(g.paddingLeft, padded[g]!! + wantTop, g.paddingRight, g.paddingBottom)
+            }
+            return
+        }
+        for (i in 0 until g.childCount) {
+            val ch = g.getChildAt(i)
+            if (ch is ViewGroup && ch.visibility != View.GONE) unclipTopSearch(ch, statusH, depth + 1)
+        }
+    }
+
     private fun openBottoms(v: View, rootH: Int, depth: Int) {
         if (v !is ViewGroup || v.visibility != View.VISIBLE || depth > 14) return
         val names = namesOf(v.javaClass)
@@ -1563,15 +2007,70 @@ class AppGlass : IXposedHookLoadPackage {
         if (liftTo(v, by)) { barLifts[layer.decor] = floatArrayOf(top, by, max(0f, (BAR_HEIGHT_DP * dp - h) / 2f)); liftedBy[bar] = v }
     }
 
+    /** Solid backdrop sheets behind Contacts' glass dial pad (`#tokeylayout` and `#space` behind the digits bar). */
+    private fun isDialpadBackdrop(v: View): Boolean {
+        val id = idOf(v) ?: return false
+        if (id in PLAIN_IDS) return true
+        if (id == "space") {
+            val gp = v.parent?.parent as? View ?: return false
+            return idOf(gp) == "dialpad"
+        }
+        return false
+    }
+
+    /** Cumulative scale of [v] up to [stop], stored in [out] (`[scaleX, scaleY]`). */
+    private fun cumulativeScale(v: View, stop: View, out: FloatArray) {
+        var sx = 1f
+        var sy = 1f
+        var cur: View? = v
+        while (cur != null && cur !== stop) {
+            sx *= cur.scaleX
+            sy *= cur.scaleY
+            cur = cur.parent as? View
+        }
+        out[0] = sx
+        out[1] = sy
+    }
+
     /** A sheet docked on the bar (the dial pad) moves up with it, so the bar does not cover its bottom. */
-    private fun liftPanel(panel: View, layer: GlassLayer) {
-        val b = barLifts[layer.decor] ?: run { unlift(panel); return }
+    private fun liftPanel(panel: View, layer: GlassLayer, sy: Float) {
+        val b = barLifts[layer.decor] ?: run { unlift(panel); panelLifts.remove(layer.decor); return }
         val dp = panel.resources.displayMetrics.density
         panel.getLocationInWindow(loc)
-        val bottom = loc[1] - panel.translationY + panel.height
-        if (abs(bottom - b[0]) > 16 * dp) { unlift(panel); return }
+        val bottom = loc[1] - panel.translationY + panel.height * sy
+        if (abs(bottom - b[0]) > 16 * dp) { unlift(panel); panelLifts.remove(layer.decor); return }
         // Its sheet (drawn PANEL_BOTTOM_DP above its bottom) rests a pill's gap above the bar's capsule.
-        liftTo(panel, b[1] + b.getOrElse(2) { 0f } + max(0f, (DOCK_GAP_DP - PANEL_BOTTOM_DP) * dp))
+        val by = b[1] + b.getOrElse(2) { 0f } + max(0f, (DOCK_GAP_DP - PANEL_BOTTOM_DP * sy) * dp)
+        if (liftTo(panel, by)) panelLifts[layer.decor] = by else panelLifts.remove(layer.decor)
+    }
+
+    /** Floating overlays above a lifted panel (Contacts' `#new_call_button`) ride the same lift. */
+    private fun liftOverlay(overlay: View, layer: GlassLayer) {
+        val by = panelLifts[layer.decor]
+        if (by == null) unlift(overlay) else liftTo(overlay, by)
+    }
+
+    /** Keeps overlays synchronized on the same frame if their panel's lift changed later in the loop. */
+    private fun syncOverlays(layer: GlassLayer) {
+        for (k in 0 until layer.childCount) {
+            val m = layer.getChildAt(k) as? GlassMirror ?: continue
+            if (!m.active || targets[m.host]?.role != Role.OVERLAY) continue
+            val host = m.host
+            val prevTy = host.translationY
+            liftOverlay(host, layer)
+            if (host.translationY != prevTy) {
+                host.getLocationInWindow(loc)
+                val x = loc[0] - m.margin
+                val y = loc[1] - m.margin
+                m.ox = (loc[0] - x).toFloat()
+                m.oy = (loc[1] - y).toFloat()
+                if (x != m.x0 || y != m.y0) {
+                    m.x0 = x; m.y0 = y
+                    m.translationX = x.toFloat(); m.translationY = y.toFloat()
+                    m.invalidate()
+                }
+            }
+        }
     }
 
     /** Sets translationY to -[by] unless someone else (an app animation) owns it now; true when it is ours. */
@@ -1606,6 +2105,11 @@ class AppGlass : IXposedHookLoadPackage {
     private fun releaseHeader(t: Target) {
         t.titles?.forEach { if (hiddenTitles.remove(it) != null) it.invalidate() }
         t.picker?.translationX = 0f
+        releaseUnder(t)
+    }
+
+    /** The content raised under a header goes back below it, with its lists' room. */
+    private fun releaseUnder(t: Target) {
         t.under?.get()?.let { c ->
             (c.layoutParams as? ViewGroup.MarginLayoutParams)?.let { it.topMargin = t.underMargin; c.layoutParams = it }
             overlaid.remove(c)
@@ -1656,8 +2160,16 @@ class AppGlass : IXposedHookLoadPackage {
      */
     private fun paintPanel(m: GlassMirror, host: View, t: Target, c: Canvas, dp: Float, st: GlassStyle, night: Boolean) {
         if (!shapeOf(host, t, dp)) return
-        mirrorRect.set(t.rect)
+        val sx = m.hostScaleX
+        val sy = m.hostScaleY
+        mirrorRect.set(t.rect.left * sx, t.rect.top * sy, t.rect.right * sx, t.rect.bottom * sy)
         mirrorRect.offset(m.ox, m.oy)
+        val rs = min(sx, sy)
+        if (rs != 1f) {
+            val pr = min(t.r4[0] * rs, min(mirrorRect.width(), mirrorRect.height()) / 2f)
+            t.radii.fill(pr)
+            t.r4.fill(pr)
+        }
         if (m.lens == null || m.lensNight != night) { m.lens = Looks.base(Surface.SYSTEM_APPS, m.context, night); m.lensNight = night }
         val lens = m.lens!!
         Looks.style(lens, Surface.SYSTEM_APPS, dp, t.r4[0], night, st = st)
@@ -1693,6 +2205,27 @@ class AppGlass : IXposedHookLoadPackage {
         if (!st.enabled) return
         val dp = decor.resources.displayMetrics.density
         val h = decor.height.toFloat()
+        // Smooth top gradient-blur cover for headerless scrolling pages (e.g. Global Search after docking its bar).
+        if (decor.context.packageName == ZSEARCH_PKG) {
+            var hasHeader = false
+            for (i in 0 until layer.childCount) {
+                val m = layer.getChildAt(i) as? GlassMirror ?: continue
+                if (m.active && targets[m.host]?.role == Role.HEADER) { hasHeader = true; break }
+            }
+            if (!hasHeader) {
+                val statusH = decor.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.statusBars())?.top ?: 0
+                if (statusH > 0) {
+                    if (layer.topEdgeLens == null || layer.edgeNight != night) {
+                        layer.topEdgeLens = Looks.base(Surface.SYSTEM_APPS, layer.context, night)
+                        layer.edgeNight = night
+                    }
+                    edgeRect.set(0f, 0f, decor.width.toFloat(), statusH + TOP_EDGE_FADE_DP * dp)
+                    val tint = if (night) 0x00141418 else 0x00F2F4F8
+                    edgeGlass(c, layer, layer.topEdgeLens!!, layer.backdrop, edgeRect, tint, true, dp, st, night,
+                        hold = 0.45f, tintAlpha = 0x56)
+                }
+            }
+        }
         var top = h
         // Up past a tab bar sitting at the bottom; else just the navigation bar and a little more.
         for (i in 0 until layer.childCount) {
@@ -1725,11 +2258,12 @@ class AppGlass : IXposedHookLoadPackage {
         }
         val n = t.tabs.size
         if (n < 2 || n > 5) return false
-        t.slotW = min(t.tabs.minOf { it.width }.toFloat(), TAB_SLOT_DP * dp)
-        val pad = TAB_PAD_DP * dp
-        val w = n * t.slotW + 2 * pad
-        t.slotLeft = (host.width - w) / 2f + pad
-        t.rect.set(t.slotLeft - pad, t.rect.top, t.slotLeft - pad + w, t.rect.bottom)
+        val inset = TAB_INSET_DP * dp
+        val maxSlotW = (host.width - 2 * inset - 28 * dp) / n
+        t.slotW = minOf(t.tabs.minOf { it.width }.toFloat(), TAB_SLOT_DP * dp, maxSlotW.coerceAtLeast(32 * dp))
+        val w = n * t.slotW + 2 * inset
+        t.slotLeft = (host.width - w) / 2f + inset
+        t.rect.set(t.slotLeft - inset, t.rect.top, t.slotLeft - inset + w, t.rect.bottom)
         val r = t.rect.height() / 2f
         t.radii.fill(r)
         t.r4.fill(r)
@@ -1765,12 +2299,11 @@ class AppGlass : IXposedHookLoadPackage {
         return lt
     }
 
-    /** Tab [i] centred in its slot, scaled by [scale] about its centre. */
+    /** Tab [i] centred in its slot (horizontally and vertically inside the glass capsule), scaled by [scale]. */
     private fun drawTab(host: View, t: Target, c: Canvas, i: Int, scale: Float) {
         val item = t.tabs[i]
-        posIn(host, item, tabPos)
         val save = c.save()
-        c.translate(slotCentre(t, i) - item.width / 2f, tabPos[1])
+        c.translate(slotCentre(t, i) - item.width / 2f, t.rect.centerY() - item.height / 2f)
         if (scale != 1f) c.scale(scale, scale, item.width / 2f, item.height / 2f)
         item.draw(c)
         c.restoreToCount(save)
@@ -1784,14 +2317,16 @@ class AppGlass : IXposedHookLoadPackage {
     private fun drawLiquidDrop(m: GlassMirror, host: View, t: Target, lt: GlassMotion.LiquidTabs, c: Canvas, dp: Float,
                                st: GlassStyle, night: Boolean) {
         val p = lt.press.value.coerceIn(0f, 1f)
-        val inset = 3 * dp
+        val inset = TAB_INSET_DP * dp
         val v = abs(lt.velocity) / 10f
-        val w = (t.slotW - 2 * inset) * lt.scaleX.value / (1f - (v * 0.75f).coerceAtMost(0.2f))
+        // Full slot width so at tab 0 and tab n-1 the inner pill sits exactly [inset] from every edge of the outer
+        // capsule, making its end semicircle strictly concentric with the outer capsule's semicircle.
+        val w = t.slotW * lt.scaleX.value / (1f - (v * 0.75f).coerceAtMost(0.2f))
         val h = (t.rect.height() - 2 * inset) * lt.scaleY.value * (1f - (v * 0.25f).coerceAtMost(0.2f))
         val cx = t.slotLeft + t.slotW * (lt.value.value + 0.5f) + m.ox
         val cy = t.rect.centerY() + m.oy
         bubble.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
-        val r = h / 2f
+        val r = min(w, h) / 2f
         bubbleRadii.fill(r)
         bubbleR4.fill(r)
         // The bar lights up around the droplet while it is held.
@@ -2052,6 +2587,16 @@ class AppGlass : IXposedHookLoadPackage {
         return null
     }
 
+    private fun headerOf(v: View): View? {
+        var p = v.parent
+        repeat(4) {
+            val pv = p as? View ?: return null
+            if (targets[pv]?.role == Role.HEADER && mirrors[pv]?.active == true) return pv
+            p = pv.parent
+        }
+        return null
+    }
+
     // ---- Drawing ----
 
     private fun style(v: View): Pair<GlassStyle, Boolean> {
@@ -2066,43 +2611,64 @@ class AppGlass : IXposedHookLoadPackage {
         if (w < 8 * dp || h < 8 * dp) return false
         val screenW = v.resources.displayMetrics.widthPixels.toFloat()
         val r: Float
+        val ra = rowAlign[v]
+        val mirrored = mirrors[v]?.active == true
+        val alignedCy = ra?.let { v.getLocationInWindow(loc); it.centerY - loc[1] }
         when (t.role) {
             Role.BAR -> {
                 // A floating capsule: in from the screen edges when the bar spans the screen.
                 val side = if (w > screenW * 0.8f) 14 * dp else 2 * dp
-                // iOS 26 proportions: a tall capsule (it may grow past the bar into the mirror's margin).
-                val bh = BAR_HEIGHT_DP * dp
-                t.rect.set(side, (h - bh) / 2f, w - side, (h + bh) / 2f)
+                // iOS 26 proportions: a tall capsule when alone, or unified with a same-row circle button.
+                val bh = ra?.height ?: (BAR_HEIGHT_DP * dp)
+                val cy = alignedCy ?: (h / 2f)
+                t.rect.set(side, cy - bh / 2f, w - side, cy + bh / 2f)
                 r = t.rect.height() / 2f
             }
             Role.FIELD -> {
-                t.rect.set(2 * dp, 2 * dp, w - 2 * dp, h - 2 * dp)
+                val fh = (ra?.height ?: (BUTTON_DIAM_DP * dp)).let { if (mirrored) it else min(it, h - 2 * dp) }
+                val cy = alignedCy ?: (h / 2f)
+                t.rect.set(2 * dp, cy - fh / 2f, w - 2 * dp, cy + fh / 2f)
                 clearOfButtons(v, t.rect, dp)
                 r = t.rect.height() / 2f
             }
             Role.BUTTON, Role.ACCENT -> {
                 if (w > screenW * 0.5f) return false
-                // A floating button drawn by a child disc (room for a shadow around it): the glass is that disc.
-                discOf(v)?.let { d ->
-                    posIn(v, d, tabPos)
-                    t.rect.set(tabPos[0], tabPos[1], tabPos[0] + d.width, tabPos[1] + d.height)
-                    val rr = min(d.width, d.height) / 2f
-                    t.radii.fill(rr); t.r4.fill(rr)
-                    return true
+                // Calculator keys & call buttons keep their own cell/pill proportions.
+                if (t.role == Role.ACCENT) {
+                    if (w / h < 1.35f && h / w < 1.35f) {
+                        val d = if (calcKey(v)) min(w, h) * 0.8f else min(w, h) - 2 * dp
+                        t.rect.set((w - d) / 2f, (h - d) / 2f, (w + d) / 2f, (h + d) / 2f)
+                    } else t.rect.set(dp, dp, w - dp, h - dp)
+                    r = min(t.rect.width(), t.rect.height()) / 2f
+                } else {
+                    val diam = (ra?.height ?: (BUTTON_DIAM_DP * dp)).let { if (mirrored) it else min(it, min(w, h) - 2 * dp) }
+                    val disc = discOf(v)
+                    if (disc != null) {
+                        posIn(v, disc, tabPos)
+                        val cx = tabPos[0] + disc.width / 2f
+                        val cy = alignedCy ?: (tabPos[1] + disc.height / 2f)
+                        t.rect.set(cx - diam / 2f, cy - diam / 2f, cx + diam / 2f, cy + diam / 2f)
+                        val rr = diam / 2f
+                        t.radii.fill(rr); t.r4.fill(rr)
+                        return true
+                    }
+                    if (w / h < 1.35f && h / w < 1.35f) {
+                        val cx = w / 2f
+                        val cy = alignedCy ?: (h / 2f)
+                        t.rect.set(cx - diam / 2f, cy - diam / 2f, cx + diam / 2f, cy + diam / 2f)
+                    } else {
+                        val cy = alignedCy ?: (h / 2f)
+                        t.rect.set(dp, cy - diam / 2f, w - dp, cy + diam / 2f)
+                    }
+                    r = min(t.rect.width(), t.rect.height()) / 2f
                 }
-                if (w / h < 1.35f && h / w < 1.35f) {
-                    // A calculator key draws its disc at about 80 % of its cell.
-                    val d = if (calcKey(v)) min(w, h) * 0.8f else min(w, h) - 2 * dp
-                    t.rect.set((w - d) / 2f, (h - d) / 2f, (w + d) / 2f, (h + d) / 2f)
-                } else t.rect.set(dp, dp, w - dp, h - dp)
-                r = min(t.rect.width(), t.rect.height()) / 2f
             }
             Role.KEY -> {
                 val d = min(w, h) * 0.9f
                 t.rect.set((w - d) / 2f, (h - d) / 2f, (w + d) / 2f, (h + d) / 2f)
                 r = d / 2f
             }
-            Role.HEADER -> {
+            Role.HEADER, Role.OVERLAY -> {
                 t.rect.set(0f, 0f, w, h)
                 r = 0f
             }
@@ -2147,7 +2713,7 @@ class AppGlass : IXposedHookLoadPackage {
                 skin.draw(c, t.rect, t.radii, body, spec, dp, st)
             }
             Role.KEY -> skin.draw(c, t.rect, t.radii, keyBody(body, night), spec * 0.85f, dp, st)
-            Role.HEADER, Role.PANEL -> return false
+            Role.HEADER, Role.PANEL, Role.OVERLAY -> return false
             else -> {
                 val room = minOf(t.rect.left, t.rect.top, v.width - t.rect.right, v.height - t.rect.bottom)
                 drawShadow(c, t.rect, t.radii, min(SHADOW_DP * dp, room * 0.8f), night)
@@ -2289,9 +2855,11 @@ class AppGlass : IXposedHookLoadPackage {
         val owner = t.owner?.get()?.takeIf { it.isAttachedToWindow && it.width > 0 } ?: return false
         // Never the panel's own window: the lens would record itself.
         if (owner === v.rootView) return false
+        // A still snapshot of the owner window, never its live views: recording another window's views inside this
+        // one kept the panel redrawing every frame and the window never showed (Settings' bottom sheets).
         val bd = t.backdrop ?: run {
-            val content = owner.findViewById<View>(android.R.id.content) ?: return false
-            WindowBackdrop(owner.context, owner, content).also { t.backdrop = it }
+            if (!t.snapAsked) { t.snapAsked = true; snapshot(owner, v, t) }
+            return false
         }
         bd.veil = t.veil
         bd.layoutTo(owner.width + owner.left, owner.height + owner.top)
@@ -2312,6 +2880,24 @@ class AppGlass : IXposedHookLoadPackage {
     }
 
     private val panelAt = IntArray(2)
+
+    /** Copies [owner]'s window surface (half size) into [t]'s backdrop, then redraws [panel]. */
+    private fun snapshot(owner: View, panel: View, t: Target) {
+        try {
+            val root = View::class.java.getMethod("getViewRootImpl").invoke(owner) ?: return
+            val surface = XposedHelpers.getObjectField(root, "mSurface") as? android.view.Surface ?: return
+            if (!surface.isValid || owner.width <= 0 || owner.height <= 0) return
+            val bmp = android.graphics.Bitmap.createBitmap(max(1, owner.width / 2), max(1, owner.height / 2), android.graphics.Bitmap.Config.ARGB_8888)
+            val at = IntArray(2).also { owner.getLocationOnScreen(it) }
+            android.view.PixelCopy.request(surface, bmp, { result ->
+                guard("app glass panel snapshot") {
+                    if (result != android.view.PixelCopy.SUCCESS) { Log.w(TAG, "app glass: panel snapshot failed ($result)"); return@guard }
+                    t.backdrop = SnapshotBackdrop(panel.context, bmp, at[0], at[1], owner.width, owner.height)
+                    panel.invalidate()
+                }
+            }, main)
+        } catch (e: Throwable) { Log.w(TAG, "app glass: no panel snapshot (${e.javaClass.simpleName})") }
+    }
 
     /** [v]'s screen position from layout alone (no view transforms on the way up), into [out]. */
     private fun restingScreen(v: View, out: IntArray) {
@@ -2451,6 +3037,28 @@ class AppGlass : IXposedHookLoadPackage {
 
     private fun redrawAll() {
         for (v in targets.keys.toList()) v.invalidate()
+        for (l in layers.values.toList()) {
+            l.noteInteraction()
+            l.backdrop.markDirty()
+            l.invalidate()
+            for (i in 0 until l.childCount) l.getChildAt(i).invalidate()
+        }
+    }
+
+    /** Every window of this process (activities, dialogs, popups), for the `dump` mode. */
+    private fun dumpWindows() {
+        val roots = try {
+            val g = Class.forName("android.view.WindowManagerGlobal")
+            @Suppress("UNCHECKED_CAST")
+            (XposedHelpers.getObjectField(g.getMethod("getInstance").invoke(null), "mViews") as List<View>).toList()
+        } catch (e: Throwable) {
+            Log.w(TAG, "app glass dump: no window list", e)
+            listOfNotNull(lastActivity?.get()?.window?.decorView)
+        }
+        for (r in roots) {
+            Log.i(TAG, "apptree window ${(r.layoutParams as? WindowManager.LayoutParams)?.let { "type=${it.type} ${it.title}" }}")
+            dump(r, 0)
+        }
     }
 
     /** One line per view: class chain, id, bounds, role; for tuning the rules on a device. */
@@ -2459,7 +3067,7 @@ class AppGlass : IXposedHookLoadPackage {
         val at = IntArray(2).also { v.getLocationOnScreen(it) }
         val role = targets[v]?.role?.name ?: "-"
         Log.i(TAG, "apptree ${"  ".repeat(depth)}${namesOf(v.javaClass).take(3).joinToString("<")} #${idOf(v) ?: ""} " +
-            "${at[0]},${at[1]} ${v.width}x${v.height} v=${v.visibility} bg=${v.background?.javaClass?.simpleName}${(v.background as? android.graphics.drawable.ColorDrawable)?.let { "#" + Integer.toHexString(it.color) } ?: ""}${if (v.alpha != 1f) " a=" + v.alpha else ""} role=$role" +
+            "${at[0]},${at[1]} ${v.width}x${v.height} v=${v.visibility} bg=${v.background?.javaClass?.simpleName}${(v.background as? android.graphics.drawable.DrawableWrapper)?.drawable?.let { "(" + it.javaClass.name + ")" } ?: ""}${(v.background as? android.graphics.drawable.ColorDrawable)?.let { "#" + Integer.toHexString(it.color) } ?: ""}${if (v.alpha != 1f) " a=" + v.alpha else ""} role=$role" +
             (mirrors[v]?.let { " mirror=${if (it.active) "on" else "off"}@${it.parent?.javaClass?.simpleName}" } ?: "") +
             (if (v.isSelected) " sel" else "") +
             (if (v.paddingTop != 0 || v.paddingBottom != 0) " pt=${v.paddingTop} pb=${v.paddingBottom}" else "") +
@@ -2472,27 +3080,35 @@ class AppGlass : IXposedHookLoadPackage {
 
     companion object {
         const val SWITCH = "${GlassSettings.PKG}.APPGLASS"
-        /** Room around a mirrored control for its shadow. */
-        private const val MIRROR_MARGIN_DP = 14f
+        /** Room around a mirrored control for its shadow and unified button diameter. */
+        private const val MIRROR_MARGIN_DP = 18f
         private const val SHADOW_DP = 10f
+        /** Unified circle button diameter (dp); pills, search fields, and same-row bars match this height. */
+        private const val BUTTON_DIAM_DP = 46f
+        /** Max vertical-centre offset (dp) for two side-by-side controls to unify height and alignment in one row. */
+        private const val ROW_ALIGN_TOL_DP = 24f
         /** Toolbar buttons closer than this share one capsule. */
         private const val GROUP_GAP_DP = 8f
         /** The lifted droplet's colour fringe: this many times the look's dispersion (clear glass shows it more). */
         private const val DROP_DISPERSION = 4f
         /** The bar's body as the droplet sees it: nearly opaque (the bar's frost hides what is behind it). */
         private const val DROP_BAR_ALPHA = 0xE6
-        /** iOS tab bar: each tab's slot at most this wide, plus this much capsule beyond the outer slots. */
+        /** iOS tab bar: each tab's slot at most this wide, and equal inset on all four sides for concentric ends. */
         private const val TAB_SLOT_DP = 76f
-        /** The tab bar capsule's height (iOS 26's is about 62 dp; ZTE bars are 56 dp). */
+        private const val TAB_INSET_DP = 4f
+        /** The tab bar capsule's height when alone on its row (iOS 26's is about 62 dp; ZTE bars are 56 dp). */
         private const val BAR_HEIGHT_DP = 62f
     /** A bottom search field: in from the screen sides, and its gap to what is below or beside it. */
     private const val DOCK_SIDE_DP = 16f
     private const val FILES_PKG = "zte.com.cn.filer"
+    private const val CALC_PKG = "com.android.calculator2"
+    private const val CONTACTS_PKG = "com.android.contacts"
+    private const val ZSEARCH_PKG = "com.zte.mifavor.zsearch"
+    private const val TOP_EDGE_FADE_DP = 48f
     private const val DOCK_GAP_DP = 10f
     private const val DOCK_INSET_DP = 10f
     /** Space between a lifted tab bar's capsule and the screen's bottom edge. */
     private const val BAR_GAP_DP = 14f
-        private const val TAB_PAD_DP = 4f
         /** How far a pressed tab's bubble rises above and below the bar. */
         /** How much pressed floating glass grows (Kyant's liquid button grows by 4 dp; iOS buttons swell more). */
         private const val BUTTON_GROW_DP = 6f
@@ -2506,11 +3122,15 @@ class AppGlass : IXposedHookLoadPackage {
         private val ZERO4 = FloatArray(4)
         /** The dial pad (`BaseDialpadContainer`). */
         private val PANEL_IDS = setOf("dialpad_container")
+        /** Floating overlays rendered above a mirrored panel (Contacts' call buttons over the dial pad). */
+        private val OVERLAY_IDS = setOf("new_call_button")
         /** ZTE's page titles beside the header, and the header's toolbar (its height is the band a list scrolls under). */
         private val TITLE_IDS = setOf("base_sink_page_primary_title", "base_sink_page_secondary_title")
         private const val TOOLBAR_ID = "base_sink_toolbar"
         /** How often a header looks for new list pages (ViewPager2 adds them as it goes). */
         private const val UNDER_CHECK_MS = 400L
+        /** How deep below a header's sibling a list may start and still count as starting at its top. */
+        private const val UNDER_DEPTH = 8
         /** Out-of-focus radius of a menu while it is still a blob ([GlassMotion.morphIn]). */
         private const val MORPH_BLUR_DP = 14f
         /** Space between a search field's pill and a button beside it. */
@@ -2523,8 +3143,14 @@ class AppGlass : IXposedHookLoadPackage {
         private const val PANEL_RADIUS_DP = 32f
         /** Solid backgrounds behind a glass panel, not drawn. */
         private val PLAIN_IDS = setOf("tokeylayout")
-        /** Fastest a button's or field's lens follows content changing behind it. */
-        private const val BACKDROP_MS = 50L
+        /** Initial grace window after touch/IME/resume so tap-triggered transitions always start at full refresh rate. */
+        private const val TOUCH_GRACE_MS = 1000L
+        /** Maximum frame gap still considered part of a continuous animation (excludes 500 ms cursor blinks / 1 s ticks). */
+        private const val ANIM_GAP_MS = 180L
+        /** Keep full screen-refresh-rate updates up to 5 s after touch stops if animations are still running. */
+        private const val TOUCH_HOLD_MAX_MS = 5000L
+        /** Minimum interval between idle toolbar button-group checks when child count hasn't changed. */
+        private const val GROUP_IDLE_MS = 1000L
         /** Opacity of a coloured button's own colour over its glass. */
         private const val ACCENT_ALPHA = 0xD8
         /** Blur of what is behind a menu or dialog window at 100 % Blur. */
@@ -2537,7 +3163,11 @@ class AppGlass : IXposedHookLoadPackage {
             "open_search_bar_text_view",
         )
         private val BUTTON_CLASSES = setOf("IslandActionButton", "FloatingActionButton", "ExtendedFloatingActionButton", "ActionMenuItemView")
-        private val BUTTON_IDS = setOf("overflow_button", "floating_button", "floating_btn", "map_navigation_button", "extended_fab", "floating_back_button")
+        private val BUTTON_IDS = setOf(
+            "overflow_button", "floating_button", "floating_btn", "map_navigation_button", "extended_fab", "floating_back_button",
+            "add_button_alarm", "add_button_global_time", "start_button", "reset_button",
+        )
+        private val CALC_TOOLBAR_IDS = setOf("mod_change", "picinpic", "more_act")
         /** Contacts' dial pad (`com.zte.dialpadview.NumberKeypadView`). */
         private val KEY_IDS = setOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "zero", "star", "pound")
         /** Its call buttons (`FunctionButtonsGatherView`: one SIM, SIM 1, SIM 2). */

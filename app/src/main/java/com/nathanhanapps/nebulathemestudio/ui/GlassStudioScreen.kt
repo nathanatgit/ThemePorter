@@ -288,6 +288,7 @@ private fun PartToggles(state: GlassUiState, viewModel: GlassViewModel, actions:
                     Text(L("Edit on home screen"), maxLines = 2)
                 }
             GlassSurface.SYSTEM_APPS -> AppScopeRow(viewModel)
+            GlassSurface.KEYBOARD -> KeyboardScopeRow(viewModel)
             else -> Unit
         }
     }
@@ -313,6 +314,28 @@ private fun AppScopeRow(viewModel: GlassViewModel) {
             viewModel.requestAppScope { ok ->
                 missing = viewModel.missingAppScope()
                 if (!ok) Toast.makeText(ctx, L("Tick the apps in Vector, then restart them"), Toast.LENGTH_LONG).show()
+            }
+        },
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+    ) { Text(L("Add to scope"), maxLines = 2) }
+}
+
+@Composable
+private fun KeyboardScopeRow(viewModel: GlassViewModel) {
+    val ctx = LocalContext.current
+    var missing by remember { mutableStateOf(viewModel.missingKeyboardScope()) }
+    if (missing.isEmpty()) return
+    Text(
+        L("Not yet in Vector's scope: %d keyboards").format(missing.size),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+    FilledTonalButton(
+        onClick = {
+            viewModel.requestKeyboardScope { ok ->
+                missing = viewModel.missingKeyboardScope()
+                if (!ok) Toast.makeText(ctx, L("Tick the keyboards in Vector, then restart them"), Toast.LENGTH_LONG).show()
             }
         },
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -547,6 +570,12 @@ fun LazyListScope.glassLookItems(state: GlassUiState, viewModel: GlassViewModel,
                                 viewModel.setShapes { copy(dockOffsetY = v) }
                             }
                             CornerRow(L("Dock corner"), shapes.dockCorner) { v -> viewModel.setShapes { copy(dockCorner = v) } }
+                        }
+                        GlassSurface.KEYBOARD -> {
+                            if (sep) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            KeyboardCornerRow(L("Keyboard top corner"), shapes.keyboardCorner) { v ->
+                                viewModel.setShapes { copy(keyboardCorner = v) }
+                            }
                         }
                         else -> Unit
                     }
@@ -916,6 +945,15 @@ private fun CornerRow(label: String, value: Int, onChange: (Int) -> Unit) {
 }
 
 @Composable
+private fun KeyboardCornerRow(label: String, value: Int, onChange: (Int) -> Unit) {
+    val progress = if (value < 0) 0 else (value + 1).coerceIn(1, Shapes.MAX_CORNER + 1)
+    val text = if (value < 0) L("Auto") else "$value dp"
+    IntSliderRow(label, progress, 0..(Shapes.MAX_CORNER + 1), text) { p ->
+        onChange(if (p <= 0) GlassStyle.ORIGINAL else (p - 1).coerceIn(0, Shapes.MAX_CORNER))
+    }
+}
+
+@Composable
 private fun QuickColorChip(color: Int, label: String, activeColor: Int, onClick: () -> Unit) {
     val selected = Palette.rgb(color) == Palette.rgb(activeColor)
     FilterChip(
@@ -973,5 +1011,7 @@ private fun scopeLabel(s: GlassSurface?) = when (s) {
     GlassSurface.VOLUME -> L("Volume panel")
     GlassSurface.WIDGET_BOARD -> L("Widget board")
     GlassSurface.LOCK_WIDGET -> L("Lock screen")
+    GlassSurface.SYSTEM_APPS -> L("System apps (Experimental)")
+    GlassSurface.KEYBOARD -> L("Keyboard")
     else -> L("All surfaces")
 }

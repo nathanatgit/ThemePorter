@@ -20,9 +20,26 @@ import java.util.WeakHashMap
  */
 internal object LockClock {
     /** The clock's box in px: [height] is the most digit height, [width] the most width. */
-    private data class Spec(val height: Float, val width: Float, val boldness: Int, val gravity: Int)
+    private data class Spec(
+        val height: Float,
+        val width: Float,
+        val boldness: Int,
+        val gravity: Int,
+        val animating: Boolean = false,
+    )
+
+    /** Last settled [ClockFace] + [ClockFace.Shape] for a TextView, reused during live height animations. */
+    private class Anchor(
+        val face: ClockFace,
+        val shape: ClockFace.Shape,
+        val specHeight: Float,
+        val text: String,
+        val width: Float,
+        val boldness: Int,
+    )
 
     private val specs = WeakHashMap<TextView, Spec>()
+    private val anchors = WeakHashMap<TextView, Anchor>()
     private val solid = Paint(Paint.ANTI_ALIAS_FLAG)
     private val liveRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
@@ -110,11 +127,21 @@ internal object LockClock {
     fun stockAlpha(f: Float) = 1f - glassWeight(f)
 
     /** [height] null = Nubia's own clock; [width] the box's width in px. */
-    fun set(tv: TextView, height: Float?, boldness: Int, width: Float, gravity: Int = android.view.Gravity.CENTER_HORIZONTAL) {
+    fun set(
+        tv: TextView,
+        height: Float?,
+        boldness: Int,
+        width: Float,
+        gravity: Int = android.view.Gravity.CENTER_HORIZONTAL,
+        animating: Boolean = false,
+    ) {
         // The editor's style thumbnails keep Nubia's own small clock.
-        val next = height?.takeIf { !GlassTextHost.inList(tv) }?.let { Spec(it, width, boldness, gravity) }
+        val next = height?.takeIf { !GlassTextHost.inList(tv) }?.let { Spec(it, width, boldness, gravity, animating) }
         if (specs[tv] == next) return
-        if (next == null) specs.remove(tv) else {
+        if (next == null) {
+            specs.remove(tv)
+            anchors.remove(tv)
+        } else {
             specs[tv] = next
             // A view's own clipping follows its parent's clipChildren, so freeing clock_area and
             // depth_down_area takes their parents' too, up to the screen-sized ConstraintLayout.
@@ -203,25 +230,51 @@ internal object LockClock {
     ): Boolean {
         val spec = specs[tv] ?: return false
         val text = tv.text?.toString()?.takeIf { it.isNotEmpty() } ?: return false
-        val face = face(tv, spec.height, spec.width, spec.boldness, text) ?: return false
-        val shape = face.shape(text)
-        val top = LockClock.TOP_INSET + maxOf(0f, (spec.height - face.height) / 2)
+        val tag = "$text|${spec.width.toInt()}|${spec.boldness}"
+        val f = aod
+        val isAodMorph = f > 0f && LockEditor.ACTIVITY != activityName(tv)
+
+        val anchor = if (spec.animating && !isAodMorph) {
+            anchors[tv]?.takeIf { it.text == text && it.width == spec.width && it.boldness == spec.boldness }
+        } else null
+
+        val face: ClockFace
+        val shape: ClockFace.Shape
+        val liveHeight: Float
+        val bake: Boolean
+        if (anchor != null) {
+            // Native-refresh-rate height morph: skip synchronous ClockFace.of() solving and SDF
+            // rebaking, and smoothly scale the live Liquid Glass SDF in the AGSL shader instead.
+            face = anchor.face
+            shape = anchor.shape
+            liveHeight = if (anchor.face.height >= anchor.specHeight - 2f) spec.height else minOf(spec.height, anchor.face.height)
+            bake = false
+        } else {
+            face = face(tv, spec.height, spec.width, spec.boldness, text) ?: return false
+            shape = face.shape(text)
+            anchors[tv] = Anchor(face, shape, spec.height, text, spec.width, spec.boldness)
+            liveHeight = face.height
+            bake = true
+        }
+        val top = LockClock.TOP_INSET + maxOf(0f, (spec.height - liveHeight) / 2)
         val b = shape.bounds
         val x = when (android.view.Gravity.getAbsoluteGravity(spec.gravity, tv.layoutDirection) and android.view.Gravity.HORIZONTAL_GRAVITY_MASK) {
             android.view.Gravity.LEFT -> tv.totalPaddingLeft - b.left
             android.view.Gravity.RIGHT -> tv.width - tv.totalPaddingRight - b.right
             else -> tv.width / 2f
         }
-        val f = aod
-        if (f > 0f && LockEditor.ACTIVITY != activityName(tv)) {
+        if (isAodMorph) {
             drawMorph(tv, canvas, glass, host, filterTint, backdrop, face, shape, text, x, top, f, progress(f))
             return true
         }
-        if (glass != null && host.drawShape(tv, canvas, backdrop(), glass, face, shape, x, top, neutral = true, filterTint = filterTint)) return true
-        // Mid-drag or mid-slide (while the new SDF is baking in the background): draw a translucent
-        // frosted body + specular white rim so 120 fps height morphing keeps a Liquid Glass feel!
+        if (glass != null && host.drawShape(tv, canvas, backdrop(), glass, face, shape, x, top,
+                neutral = true, filterTint = filterTint, tag = tag, liveHeight = liveHeight, bake = bake)) return true
+        // First-time minute change (before any SDF for this text exists): draw a translucent
+        // frosted body + specular white rim until the worker finishes.
+        val pathScaleY = if (face.height > 0f) (liveHeight / face.height).coerceIn(0.25f, 4f) else 1f
         val save = canvas.save()
         canvas.translate(tv.scrollX + x, tv.scrollY + top)
+        if (pathScaleY != 1f) canvas.scale(1f, pathScaleY)
         if (glass != null) {
             val base = filterTint ?: android.graphics.Color.WHITE
             val body = glass.body((0x68 shl 24) or (base and 0x00FFFFFF))

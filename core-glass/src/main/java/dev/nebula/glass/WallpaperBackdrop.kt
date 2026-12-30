@@ -32,9 +32,15 @@ class WallpaperBackdrop(
 ) : OffscreenView(context) {
     private val listeners = ArrayList<() -> Unit>()
 
-    fun addListener(l: () -> Unit) { listeners.add(l) }
+    override val contentVersion: Long
+        get() = if (bitmap?.isRecycled == false) currentVersion else LIVE
 
-    private fun changed() { for (l in listeners.toList()) l() }
+    fun addListener(l: () -> Unit) { if (l !in listeners) listeners.add(l) }
+
+    private fun changed() {
+        bumpVersion()
+        for (l in listeners.toList()) l()
+    }
 
     var bitmap: Bitmap? = null
         private set
@@ -90,6 +96,7 @@ class WallpaperBackdrop(
     fun stop() {
         try { wm.removeOnColorsChangedListener(colorsListener) } catch (_: Throwable) {}
         try { context.contentResolver.unregisterContentObserver(styleObserver) } catch (_: Throwable) {}
+        try { context.unregisterReceiver(unlockReceiver) } catch (_: Throwable) {}
     }
 
     fun setOffsets(x: Float, y: Float) = setPageOffsets(x, y)
@@ -363,6 +370,8 @@ class WallpaperBackdrop(
         private const val STALE_CROP_DIFF = 45f
         private var shared: WallpaperBackdrop? = null
         private var sharedBlurred: WallpaperBackdrop? = null
+        private val blurredCache = LinkedHashMap<Int, WallpaperBackdrop>(4, 0.75f, true)
+        private const val MAX_BLUR_CACHE = 3
         private var sharedLock: WallpaperBackdrop? = null
         @Volatile private var lockFilterMode = WallpaperFilter.NATURAL
         @Volatile private var lockFilterColor = WallpaperFilter.DEFAULT_COLOR
@@ -384,17 +393,43 @@ class WallpaperBackdrop(
         @JvmStatic fun sharedBlurred(context: Context): WallpaperBackdrop =
             sharedBlurred ?: WallpaperBackdrop(context.applicationContext, preBlurPx = 40f).also { sharedBlurred = it; it.start() }
 
-        /** [src] shrunk by 4 and box-blurred by about [radiusPx] (full-size px); draw it scaled back up. */
-        /** [src] at a quarter of full size, box-blurred by [radiusPx] (full-size px); [srcScale] = how far [src] is already shrunk. */
+        /**
+         * Pre-blurred wallpaper cached for any requested [radiusPx] (quantized to 4 px buckets),
+         * so home-screen glass avoids per-view GPU blurs at every Blur slider setting (including
+         * the default 30 %). Returns [shared] when blur is ~0 and [sharedBlurred] at 40 px.
+         */
+        @JvmStatic fun sharedBlurred(context: Context, radiusPx: Float): WallpaperBackdrop {
+            val q = ((radiusPx.coerceIn(0f, 120f) + 2f).toInt() / 4) * 4
+            if (q <= 0) return shared(context)
+            if (q == 40) return sharedBlurred(context)
+            synchronized(blurredCache) {
+                blurredCache[q]?.let { return it }
+                if (blurredCache.size >= MAX_BLUR_CACHE) {
+                    val it = blurredCache.entries.iterator()
+                    if (it.hasNext()) {
+                        val oldest = it.next().value
+                        it.remove()
+                        oldest.stop()
+                    }
+                }
+                return WallpaperBackdrop(context.applicationContext, preBlurPx = q.toFloat()).also {
+                    blurredCache[q] = it
+                    it.start()
+                }
+            }
+        }
+
+        /** [src] downscaled and box-blurred by [radiusPx] (full-size px); [srcScale] = how far [src] is already shrunk. */
         @JvmStatic fun preBlur(src: Bitmap, radiusPx: Float, srcScale: Int = 1): Bitmap {
-            val w = maxOf(1, src.width * srcScale / 4)
-            val h = maxOf(1, src.height * srcScale / 4)
+            val targetScale = if (radiusPx < 16f) 2 else 4
+            val w = maxOf(1, src.width * srcScale / targetScale)
+            val h = maxOf(1, src.height * srcScale / targetScale)
             val scaled = Bitmap.createScaledBitmap(src, w, h, true)
             val small = if (scaled !== src && scaled.isMutable && scaled.config == Bitmap.Config.ARGB_8888) scaled
                 else scaled.copy(Bitmap.Config.ARGB_8888, true).also { if (scaled !== src) scaled.recycle() }
             val px = IntArray(w * h)
             small.getPixels(px, 0, w, 0, 0, w, h)
-            val r = maxOf(1, (radiusPx / 4f / 1.73f).toInt())
+            val r = maxOf(1, (radiusPx / targetScale.toFloat() / 1.73f).toInt())
             val tmp = IntArray(w * h)
             repeat(3) { boxH(px, tmp, w, h, r); boxV(tmp, px, w, h, r) }
             small.setPixels(px, 0, w, 0, 0, w, h)
@@ -441,7 +476,8 @@ class WallpaperBackdrop(
             val ny = if (y.isNaN()) 0.5f else y.coerceIn(0f, 1f)
             if (nx == pageX && ny == pageY) return
             pageX = nx; pageY = ny
-            for (b in listOfNotNull(shared, sharedBlurred)) b.changed()
+            val extras = synchronized(blurredCache) { blurredCache.values.toList() }
+            for (b in listOfNotNull(shared, sharedBlurred) + extras) b.changed()
         }
         private val worker = Workers.serial("NebulaWallpaper")
     }

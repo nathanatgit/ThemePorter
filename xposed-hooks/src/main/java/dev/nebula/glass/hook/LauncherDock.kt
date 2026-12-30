@@ -125,6 +125,12 @@ class LauncherDock : IXposedHookLoadPackage {
         private var recX = Int.MIN_VALUE
         private var recY = Int.MIN_VALUE
         private var observer: android.view.ViewTreeObserver? = null
+        private val watchedBackdrops: MutableSet<WallpaperBackdrop> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
+        private fun watchBackdrop(b: WallpaperBackdrop): WallpaperBackdrop {
+            if (watchedBackdrops.add(b)) b.addListener { invalidateSelf() }
+            return b
+        }
 
         // The panel is recorded into the drawable's own RenderNode with a sample offset taken from the
         // host's screen position. During unlock the Hotseat is transiently far off-screen; without this
@@ -167,9 +173,11 @@ class LauncherDock : IXposedHookLoadPackage {
                 val dp = host.resources.displayMetrics.density
                 val night = GlassSettings.isNight(host.context)
                 val st = GlassSettings[Surface.DOCK, night]
-                val pre = st.blur == 100
+                val blurPx = st.blurPx(Looks.FOLDER_PREBLUR_PX)
+                val wanted = watchBackdrop(if (blurPx < 1f) WallpaperBackdrop.shared(host.context) else WallpaperBackdrop.sharedBlurred(host.context, blurPx))
+                val pre = blurPx < 1f || wanted.bitmap != null
                 Looks.style(glass, Surface.DOCK, dp, minOf(30 * dp, shape.height() / 2f), night = night, preBlurred = pre, st = st)
-                val source = if (pre) WallpaperBackdrop.sharedBlurred(host.context) else WallpaperBackdrop.shared(host.context)
+                val source = if (pre) wanted else watchBackdrop(WallpaperBackdrop.shared(host.context))
                 val root = host.rootView
                 if (root.width > 0) source.layoutTo(root.width, root.height)
                 if (raw) { drawRaw(canvas); return@guard }
