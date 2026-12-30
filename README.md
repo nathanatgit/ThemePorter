@@ -11,7 +11,7 @@ It replaces both earlier projects in this repository: the [nebulaColorize](https
 
 It needs **Vector or LSPosed**. Without the module enabled, the app still opens and keeps its settings, but nothing on the phone changes. Everything runs offline. The only network request is **Check for updates** (Settings → About), which asks GitHub for a newer release only when you tap it.
 
-**Download:** [latest release](https://github.com/nathanatgit/ThemePorter/releases/latest) (v1.2.0).
+**Download:** [latest release](https://github.com/nathanatgit/ThemePorter/releases/latest) (v1.3.0).
 
 ## What it looks like
 
@@ -79,21 +79,14 @@ Export and import all settings as one JSON file. Backups from nebulaColorize imp
 
 ## Building
 
-Windows PowerShell, from the repo root, with JDK 21:
+From the repo root with JDK 21:
 
-```powershell
-$env:JAVA_HOME = "$env:USERPROFILE\.gradle\jdks\jetbrains_s_r_o_-21-amd64-windows.2"
-.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease
+```sh
+./gradlew testDebugUnitTest assembleDebug
 ```
 
-The project has four modules: `:app` (Compose settings hub), `:xposed-hooks` (hooks only), `:core-glass` (glass rendering and icon composition shared by the app and the hooks) and `:core-porter` (icon-source parsers). Release builds are R8-minified with resource shrinking, and `app/proguard-rules.pro` keeps every class listed in `assets/xposed_init`.
+In Windows PowerShell, use `.\gradlew.bat` instead. See the [contributor guide](AGENTS.md#workflow-and-verification) for release checks.
 
 ## Docs for developers
 
-- [AGENTS.md](AGENTS.md): module boundaries, invariants, build and device rules.
-- [docs/MERGE_PLAN.md](docs/MERGE_PLAN.md): task tracker. Phase R, in Section 0, is the current one.
-- [docs/HANDOFF.md](docs/HANDOFF.md): current state, hooked host classes, debug broadcasts.
-- [docs/LIQUID_GLASS_PORT.md](docs/LIQUID_GLASS_PORT.md): engineering notes and measurements for each surface.
-- [docs/FLICKER_PLAYBOOK.md](docs/FLICKER_PLAYBOOK.md): how flicker bugs are measured and fixed.
-- [docs/NEBULA_THEME_FORMAT.md](docs/NEBULA_THEME_FORMAT.md): the `.zmtp` theme format.
-- [docs/release-notes/](docs/release-notes/): notes for each release.
+Start with the [contributor guide](AGENTS.md). Open the [task tracker](docs/MERGE_PLAN.md) for current work or the [device handoff](docs/HANDOFF.md) for on-device testing. The guide links to other references by task.

@@ -9,7 +9,7 @@ This page is background. For the current state, see [HANDOFF.md](HANDOFF.md).
 - **Lock screen:** SystemUI binds `com.zte.mfvkeyguard/.AidlService`, but SystemUI draws the visible lock screen itself; see the trace in [LIQUID_GLASS_PORT.md](LIQUID_GLASS_PORT.md#3-trace-findings). The `com.zte.lockscreen.base.*` clock classes in `MFVKeyguard_MFV.apk` are not attached on the physical lock screen. The swipe-left magazine is the exception: SystemUI loads it from its own plugin `files/MFVKeyguardPlayer.apk` (classes `com.zte.mfvkeyguard.lockView.*`), and those views are attached.
 - **Wallpapers:** the home and lock screens have separate static wallpaper records, both rendered by `ImageWallpaper`. A ZTE live-wallpaper package is installed; its behaviour is untested.
 - **Logging:** logcat is muted by default (`log.tag` empty or `S`); see the logging rule in [HANDOFF.md](HANDOFF.md#build--nx733j-device).
-- **Reference donor:** `StockRom/PYB110-full` in the OnePlus7Port tree, build `PYB110_11.A.44` (ColorOS 17.0.1.201, CN01, 2026-10-30). The live reference phone is a GM1910 running the port; see [coloros17/](reference/coloros17/README.md).
+- **Reference donor:** `StockRom/PYB110-full` in the OnePlus7Port tree, build `PYB110_11.A.44` (ColorOS 17.0.1.201, CN01, 2026-10-30), tested on a GM1910.
 
 ## Original plan (superseded)
 

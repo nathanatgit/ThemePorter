@@ -107,7 +107,7 @@ object Looks {
         if (!st.tinted) return st.frosted(builtIn)
         val colour = when (s) {
             Surface.NOTIFICATION, Surface.CONTROL_CENTER -> toned(st.color, 0f, DEEP_TONE)
-            Surface.POPUP, Surface.HOME_WIDGET, Surface.WIDGET_BOARD, Surface.SYSTEM_APPS ->
+            Surface.POPUP, Surface.HOME_WIDGET, Surface.WIDGET_BOARD, Surface.SYSTEM_APPS, Surface.KEYBOARD ->
                 if (dark(night)) toned(st.color, 0f, DEEP_TONE) else toned(st.color, PALE_TONE, 1f)
             Surface.LOCK_WIDGET, Surface.LOCK_SHORTCUT -> toned(st.color, 0f, GLYPH_TONE)
             else -> st.color
@@ -205,6 +205,8 @@ object Looks {
         Surface.NOTIFICATION -> if (dark(night)) 0x521C1C1E else 0x1EFFFFFF
         Surface.CONTROL_CENTER -> if (dark(night)) 0x4826262A else 0x28FFFFFF
         Surface.WIDGET_BOARD -> if (dark(night)) 0x9E1C1C1E.toInt() else 0xA6FAFAFC.toInt()
+        // iOS 26 keyboard sheet over live cross-window blur: milky translucent white in light mode, obsidian glass in dark.
+        Surface.KEYBOARD -> if (dark(night)) 0xB818181E.toInt() else 0xC8F5F7FA.toInt()
         else -> if (dark(night)) 0x28101014 else 0x30FFFFFF
     }
 
@@ -218,6 +220,7 @@ object Looks {
         Surface.NOTIFICATION -> 0.9f
         Surface.CONTROL_CENTER -> 1f
         Surface.WIDGET_BOARD -> 0.9f
+        Surface.KEYBOARD -> 1.0f
         Surface.LOCK_CARD -> 0.9f
         else -> 0.9f
     }

@@ -237,6 +237,27 @@ class GlassViewModel(application: Application) : AndroidViewModel(application) {
         store.requestScope(missing, done)
     }
 
+    /** Installed supported keyboard apps not yet in Vector's scope. */
+    fun missingKeyboardScope(): List<String> {
+        val installed = try {
+            app.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.inputMethodList?.map { it.packageName }?.toSet()
+        } catch (_: Throwable) { null }
+        val targets = if (!installed.isNullOrEmpty()) {
+            GlassSettings.KEYBOARD_APPS.filter { it in installed }
+        } else {
+            GlassSettings.KEYBOARD_APPS
+        }
+        return store.missingScope(targets)
+    }
+
+    /** Asks Vector to add missing installed keyboard apps to the module's scope; [done] gets whether it approved. */
+    fun requestKeyboardScope(done: (Boolean) -> Unit) {
+        val missing = missingKeyboardScope()
+        if (missing.isEmpty()) return done(true)
+        store.requestScope(missing, done)
+    }
+
     fun setLock(transform: LockLayout.() -> LockLayout) {
         store.setLock(store.lock.transform())
         syncFromStore()

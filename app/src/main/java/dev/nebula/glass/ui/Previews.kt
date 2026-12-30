@@ -652,6 +652,17 @@ internal class PanelPreview(
             c.restore()
             return
         }
+        if (surface == Surface.KEYBOARD) {
+            record(window, 0f, 1f, 0f)
+            c.drawRenderNode(window)
+            val kbBlur = if (st.enabled) KEYBOARD_BLUR_PX * amount * k else 0f
+            record(card, kbBlur, if (st.enabled && amount > 0f) Looks.panelSaturation(st) else 1f, 0f)
+            c.save()
+            c.translate(0f, map.oy)
+            keyboard(c, st)
+            c.restore()
+            return
+        }
         val windowPx = when {
             board -> if (st.enabled) BOARD_BLUR_PX * amount else BOARD_BLUR_PX
             st.enabled -> Looks.NUBIA_BLUR_PX * Looks.PANEL_BLUR_SCALE * amount
@@ -772,6 +783,81 @@ internal class PanelPreview(
         accent(c, Glyphs.BELL, 1064f, 1756f, 70f)
     }
 
+    /** iOS 26 / Gboard Liquid Glass keyboard preview at the bottom of the screen. */
+    private fun keyboard(c: Canvas, st: GlassStyle) {
+        val night = nightMode()
+        val sheet = RectF(0f, 1760f * k, Phone.W * k, Phone.H * k)
+        val topR = (if (st.cornerDp >= 0) st.cornerDp * Phone.DENSITY else 28f * Phone.DENSITY) * k
+        val radii = floatArrayOf(topR, topR, topR, topR, 0f, 0f, 0f, 0f)
+        if (st.enabled) {
+            path.reset()
+            path.addRoundRect(sheet, radii, Path.Direction.CW)
+            c.save()
+            c.clipPath(path)
+            c.translate(0f, -map.oy)
+            c.drawRenderNode(card)
+            c.restore()
+            skin.drawPanel(c, sheet, radii, Looks.body(Surface.KEYBOARD, st, night), Looks.specular(Surface.KEYBOARD) * st.glow, map.dp, st)
+        } else {
+            fill.color = if (night) 0xFF1F2124.toInt() else 0xFFEFF3FA.toInt()
+            c.drawRect(sheet, fill)
+        }
+
+        val keyBg = when {
+            !st.enabled -> if (night) 0xFF3A3C40.toInt() else 0xFFFFFFFF.toInt()
+            Looks.dark(night) -> 0x44FFFFFF
+            else -> 0xAEFFFFFF.toInt()
+        }
+        val modBg = when {
+            !st.enabled -> if (night) 0xFF2D3036.toInt() else 0xFFD4E2F7.toInt()
+            Looks.dark(night) -> 0x24FFFFFF
+            else -> 0x24000000
+        }
+        val keyInk = if (night) Color.WHITE else 0xFF1C1C1E.toInt()
+        val keyR = 22f * k
+        val rows = listOf("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM")
+        val rowTops = floatArrayOf(1900f, 2060f, 2220f)
+        val keyH = 128f
+        val gap = 16f
+
+        fun drawKey(l: Float, t: Float, r: Float, b: Float, bg: Int, ch: String, pill: Boolean = false) {
+            val kr = RectF(l * k, t * k, r * k, b * k)
+            val rad = if (pill) kr.height() / 2f else keyR
+            fill.color = bg
+            c.drawRoundRect(kr, rad, rad, fill)
+            label.color = keyInk
+            label.alpha = 0xFF
+            label.textSize = (if (ch.length > 1) 40f else 54f) * k
+            label.isFakeBoldText = false
+            label.textAlign = Paint.Align.CENTER
+            c.drawText(ch, kr.centerX(), kr.centerY() + label.textSize * 0.35f, label)
+        }
+
+        val cellW = (Phone.W - 44f - gap * 9f) / 10f
+        for (i in rows[0].indices) {
+            val x = 22f + i * (cellW + gap)
+            drawKey(x, rowTops[0], x + cellW, rowTops[0] + keyH, keyBg, rows[0][i].toString())
+        }
+        val row2Start = 22f + (cellW + gap) * 0.5f
+        for (i in rows[1].indices) {
+            val x = row2Start + i * (cellW + gap)
+            drawKey(x, rowTops[1], x + cellW, rowTops[1] + keyH, keyBg, rows[1][i].toString())
+        }
+        drawKey(22f, rowTops[2], 22f + cellW * 1.45f, rowTops[2] + keyH, modBg, "⇧", pill = true)
+        val row3Start = 22f + cellW * 1.45f + gap * 1.4f
+        for (i in rows[2].indices) {
+            val x = row3Start + i * (cellW + gap)
+            drawKey(x, rowTops[2], x + cellW, rowTops[2] + keyH, keyBg, rows[2][i].toString())
+        }
+        drawKey(Phone.W - 22f - cellW * 1.45f, rowTops[2], Phone.W - 22f, rowTops[2] + keyH, modBg, "⌫", pill = true)
+
+        val bTop = 2380f
+        drawKey(22f, bTop, 210f, bTop + keyH, modBg, "?123", pill = true)
+        drawKey(230f, bTop, 940f, bTop + keyH, keyBg, "Gboard")
+        val actionBg = if (st.enabled) ((NUBIA_BLUE and 0x00FFFFFF) or 0xCC000000.toInt()) else NUBIA_BLUE
+        drawKey(960f, bTop, Phone.W - 22f, bTop + keyH, actionBg, "↵", pill = true)
+    }
+
     /** Nubia's flyout glyphs are tinted in its accent blue, on light and dark glass alike. */
     private fun accent(c: Canvas, data: String, x: Float, y: Float, size: Float) {
         fill.color = NUBIA_BLUE
@@ -881,6 +967,7 @@ internal class PanelPreview(
 
     private companion object {
         const val BOARD_BLUR_PX = 100f
+        const val KEYBOARD_BLUR_PX = 160f
         val NUBIA_BLUE = 0xFF008CE6.toInt()
     }
 }

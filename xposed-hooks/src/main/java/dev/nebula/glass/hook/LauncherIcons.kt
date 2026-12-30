@@ -77,7 +77,7 @@ class LauncherIcons : IXposedHookLoadPackage {
     private val roots: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
     private val lenses = WeakHashMap<View, LensGlass>()
     private val skin = GlassSkin()
-    private var blurred: WallpaperBackdrop? = null
+    private val watchedBackdrops: MutableSet<WallpaperBackdrop> = Collections.newSetFromMap(WeakHashMap())
     private var launcher: WeakReference<Activity>? = null
     /** Editor asked for while the home screen was not in front ([ACTION_EDIT] / [ACTION_EDIT_DOCK]); opened on resume. */
     private var pendingEditor: String? = null
@@ -427,17 +427,18 @@ class LauncherIcons : IXposedHookLoadPackage {
             if (shape.smoothing > 0f) canvas.clipPath(shape.path(rect))
             val skinOnly = GlassSettings.config.shapes.iconSkinOnly || display == DISPLAY_OPEN_FOLDER
             if (!skinOnly && canvas.isHardwareAccelerated) {
-                val source = backdrop(tv.context)
+                val blurPx = st.blurPx(Looks.FOLDER_PREBLUR_PX)
+                val wanted = backdrop(tv.context, blurPx)
+                val preBlurred = blurPx < 1f || wanted.bitmap != null
+                val source = if (preBlurred) wanted else backdrop(tv.context, Looks.FOLDER_PREBLUR_PX)
                 if (!source.isLive && source.bitmap != null) {
                     val root = tv.rootView
                     if (root.width > 0 && root.height > 0) source.layoutTo(root.width, root.height)
                     moves.recorded(tv)
                     roots.add(root)
                     val lens = lenses.getOrPut(tv) { Looks.base(Surface.APP_ICONS, tv.context, night) }
-                    val preBlurred = st.blur <= 100
                     Looks.style(lens = lens, s = Surface.APP_ICONS, density = dp, originalCornerPx = defaultRadius,
-                        night = night, preBlurred = preBlurred, st = st)
-                    if (!preBlurred) lens.blurRadiusOverride = (((st.blur - 100) / 100f) * 14f).coerceIn(0f, 18f)
+                        night = night, preBlurred = true, st = st)
                     lens.cornerRadius = radius
                     lens.outline = 0f
                     if (lens.draw(canvas, tv, source, rect)) return
@@ -518,11 +519,11 @@ class LauncherIcons : IXposedHookLoadPackage {
             GlassSettings.PERMISSION, null, Context.RECEIVER_EXPORTED)
     }
 
-    private fun backdrop(context: Context): WallpaperBackdrop =
-        blurred ?: WallpaperBackdrop.sharedBlurred(context).also { b ->
-            blurred = b
-            b.addListener { guard("icons") { invalidateVisible() } }
-        }
+    private fun backdrop(context: Context, blurPx: Float): WallpaperBackdrop {
+        val b = if (blurPx < 1f) WallpaperBackdrop.shared(context) else WallpaperBackdrop.sharedBlurred(context, blurPx)
+        if (watchedBackdrops.add(b)) b.addListener { guard("icons") { invalidateVisible() } }
+        return b
+    }
 
     // ---- Editor entry: Nubia's empty-workspace long-press menu ----
 

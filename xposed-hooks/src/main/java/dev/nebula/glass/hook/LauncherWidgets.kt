@@ -98,7 +98,13 @@ class LauncherWidgets : IXposedHookLoadPackage {
     private val innerDraws = HashSet<java.lang.reflect.Method>()
     private val skin = GlassSkin()
     private val skinRect = android.graphics.RectF()
+    private val watchedBackdrops: MutableSet<WallpaperBackdrop> = java.util.Collections.newSetFromMap(WeakHashMap())
     private var attached = false
+
+    private fun watchBackdrop(b: WallpaperBackdrop): WallpaperBackdrop {
+        if (watchedBackdrops.add(b)) b.addListener { guard("widget") { for (s in hosts.values.toList()) s.glass?.invalidateSelf() } }
+        return b
+    }
 
     override fun handleLoadPackage(app: XC_LoadPackage.LoadPackageParam) {
         if (app.packageName != LAUNCHER || app.processName != LAUNCHER) return
@@ -204,12 +210,18 @@ class LauncherWidgets : IXposedHookLoadPackage {
                 prepare = { l ->
                     val n = isNight(host)
                     val s = tweakOf(host).style(GlassSettings[Surface.HOME_WIDGET, n])
-                    Looks.style(l, Surface.HOME_WIDGET, dp, own, n, preBlurred = s.blur == 100, st = s)
+                    val blurPx = s.blurPx(Looks.FOLDER_PREBLUR_PX)
+                    val pre = blurPx < 1f || WallpaperBackdrop.sharedBlurred(host.context, blurPx).bitmap != null
+                    Looks.style(l, Surface.HOME_WIDGET, dp, own, n, preBlurred = pre, st = s)
                 }) {
                 val s = GlassSettings[Surface.HOME_WIDGET, isNight(host)]
                 if (!s.enabled) null
-                else (if (s.blur == 100) WallpaperBackdrop.sharedBlurred(host.context) else WallpaperBackdrop.shared(host.context))
-                    .also { b -> host.rootView.takeIf { it.width > 0 }?.let { b.layoutTo(it.width, it.height) } }
+                else {
+                    val blurPx = s.blurPx(Looks.FOLDER_PREBLUR_PX)
+                    val wanted = watchBackdrop(if (blurPx < 1f) WallpaperBackdrop.shared(host.context) else WallpaperBackdrop.sharedBlurred(host.context, blurPx))
+                    val b = if (blurPx < 1f || wanted.bitmap != null) wanted else watchBackdrop(WallpaperBackdrop.shared(host.context))
+                    b.also { wp -> host.rootView.takeIf { it.width > 0 }?.let { wp.layoutTo(it.width, it.height) } }
+                }
             }
             val layers = listOfNotNull(InsetDrawable(glass, insets[0], insets[1], insets[2], insets[3]), state.hostBackground)
             state.glass = glass

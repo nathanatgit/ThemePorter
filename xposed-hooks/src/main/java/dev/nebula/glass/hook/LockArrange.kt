@@ -277,6 +277,7 @@ class LockArrange : IXposedHookLoadPackage {
         private var shownHeight = 0f
         private var wantedHeight = 0f
         private var wantedAt = 0L
+        private var wasAnimatingClock = false
         private val settle = Runnable { root.invalidate() }
 
         // iOS notification stack slide & expansion state (0 = compact bottom deck, 1 = expanded list + shrunk clock).
@@ -487,10 +488,18 @@ class LockArrange : IXposedHookLoadPackage {
             stackAnim = ValueAnimator.ofFloat(stackExpand, target).apply {
                 duration = 260
                 interpolator = SPRING_EASE
+                var cancelled = false
                 addUpdateListener {
                     stackExpand = it.animatedValue as Float
                     root.invalidate()
                 }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (stackAnim === animation) stackAnim = null
+                        if (!cancelled) root.invalidate()
+                    }
+                })
                 start()
             }
         }
@@ -631,16 +640,28 @@ class LockArrange : IXposedHookLoadPackage {
                     val room = limit - (if (stackedHeight > 0f) stackedHeight + gap else 0f) - under - gap / 2 - top
                     room.coerceIn(minClockPx, chosen)
                 }
-                val wanted = if (draggingStack || stackAnim?.isRunning == true || scrollProgress > 0.01f) {
-                    // Smooth 120 fps height morphing while sliding!
+                val animatingClock = draggingStack || stackAnim?.isRunning == true || scrollProgress > 0.01f
+                val wanted = if (animatingClock) {
+                    // Smooth native-refresh-rate Liquid Glass height morphing while sliding!
+                    wasAnimatingClock = true
                     shownHeight = roomHeight
                     wantedHeight = roomHeight
                     roomHeight
+                } else if (wasAnimatingClock) {
+                    // Settle directly onto the quantized endpoint once the gesture/spring finishes
+                    // instead of waiting SETTLE_MS and triggering a second SDF rebuild.
+                    wasAnimatingClock = false
+                    val stepped = ((roomHeight / HEIGHT_STEP).roundToInt() * HEIGHT_STEP).coerceIn(minClockPx, chosen)
+                    shownHeight = stepped
+                    wantedHeight = stepped
+                    wantedAt = SystemClock.uptimeMillis()
+                    root.removeCallbacks(settle)
+                    stepped
                 } else {
-                    settled(roomHeight)
+                    settled(roomHeight, minClockPx, chosen)
                 }
                 val boxWidth = layout.clockWidthPx(w)
-                LockClock.set(clock, wanted, layout.clockBoldness, boxWidth)
+                LockClock.set(clock, wanted, layout.clockBoldness, boxWidth, animating = animatingClock)
                 blockDown = maxOf(0f, top + wanted + gap / 4 - underTop)
                 underTop += blockDown
             }
@@ -893,8 +914,8 @@ class LockArrange : IXposedHookLoadPackage {
             return m!!.invoke(v) as Int
         }
 
-        private fun settled(wanted: Float): Float {
-            val stepped = (wanted / HEIGHT_STEP).toInt() * HEIGHT_STEP
+        private fun settled(wanted: Float, minPx: Float, maxPx: Float): Float {
+            val stepped = ((wanted / HEIGHT_STEP).roundToInt() * HEIGHT_STEP).coerceIn(minPx, maxPx)
             val now = SystemClock.uptimeMillis()
             if (shownHeight == 0f) shownHeight = stepped
             if (stepped != wantedHeight) {

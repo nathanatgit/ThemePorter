@@ -70,6 +70,8 @@ data class StudioPart(
                 listOf(GlassSurface.POPUP), null),
             StudioPart(L("System apps (Experimental)"), L("Tab bars, search, buttons and menus in stock apps"), R.drawable.ic_phone, 0xFF30D158,
                 listOf(GlassSurface.SYSTEM_APPS), GlassSurface.SYSTEM_APPS),
+            StudioPart(L("Keyboard (Experimental)"), L("Liquid Glass keyboard sheet and keys in supported IMEs"), R.drawable.ic_keyboard, 0xFF5AC8FA,
+                listOf(GlassSurface.KEYBOARD), GlassSurface.KEYBOARD),
         )
 
         fun forScope(s: GlassSurface?): StudioPart? = s?.let { scope -> all.firstOrNull { it.scope == scope.lookKey } }

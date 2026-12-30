@@ -214,9 +214,18 @@ class BoardGlass : IXposedHookLoadPackage {
     @android.annotation.SuppressLint("ViewConstructor")
     private class BoardScene(ctx: android.content.Context) : dev.nebula.glass.OffscreenView(ctx) {
         var veil = 0
+            set(value) { if (field != value) { field = value; bumpVersion() } }
         /** The board's own opaque page colour when it paints one (dark mode), drawn instead of the wallpaper. */
         var solid = 0
+            set(value) { if (field != value) { field = value; bumpVersion() } }
         private val paint = android.graphics.Paint()
+
+        override val contentVersion: Long
+            get() {
+                if ((solid ushr 24) == 0xFF) return currentVersion
+                val wpVer = dev.nebula.glass.WallpaperBackdrop.sharedBlurred(context).contentVersion
+                return if (wpVer == LIVE) LIVE else (currentVersion * 1000003L) xor wpVer
+            }
 
         override fun onDraw(c: Canvas) {
             if ((solid ushr 24) == 0xFF) { c.drawColor(solid); return }

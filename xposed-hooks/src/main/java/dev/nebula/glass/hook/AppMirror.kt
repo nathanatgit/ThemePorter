@@ -34,7 +34,41 @@ internal class GlassLayer(
     private val preDraw = ViewTreeObserver.OnPreDrawListener { guard("app glass layer") { onSync(this) }; true }
     /** The bottom edge glass (behind the navigation bar and the tab bar), drawn under every mirror. */
     var edgeLens: LensGlass? = null
+    /** The top edge gradient-blur glass for headerless scrolling pages (e.g. Search after docking its bar). */
+    var topEdgeLens: LensGlass? = null
     var edgeNight = false
+    /** Touch / interaction state so idle screens keep cached RenderNodes without real-time re-recording. */
+    var touchDown = false
+    var lastTouchAt = android.os.SystemClock.uptimeMillis()
+    var touchUpAt = lastTouchAt
+    var lastDirtyAt = 0L
+    var settlePending = true
+    var firstBackdropPending = true
+    var lastImeBottom = -1
+    var lastGroupChildCount = -1
+    var lastGroupAt = 0L
+
+    fun noteTouch(ev: android.view.MotionEvent) {
+        val now = android.os.SystemClock.uptimeMillis()
+        lastTouchAt = now
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN,
+            android.view.MotionEvent.ACTION_MOVE,
+            android.view.MotionEvent.ACTION_POINTER_DOWN,
+            android.view.MotionEvent.ACTION_POINTER_UP -> touchDown = true
+            android.view.MotionEvent.ACTION_UP,
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                touchDown = false
+                touchUpAt = now
+                settlePending = true
+            }
+        }
+    }
+
+    fun noteInteraction(now: Long = android.os.SystemClock.uptimeMillis()) {
+        lastTouchAt = now
+        settlePending = true
+    }
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -55,6 +89,7 @@ internal class GlassLayer(
 
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnPreDrawListener(preDraw)
+        backdrop.release()
         super.onDetachedFromWindow()
     }
 
@@ -76,6 +111,8 @@ internal class GlassMirror(context: Context, val host: View, val margin: Int, pr
     var bubbleBackdrop: PaintedBackdrop? = null
     /** In a button group (one capsule for touching toolbar buttons): 0 alone, 1 the group's first (draws it), 2 another. */
     var groupState = 0
+    /** Packed same-row alignment (height + centerY), so peer changes redraw this mirror. */
+    var rowSig = 0L
     /** The control's own fill colour when it is a coloured (accent) button, 0 when neutral; null until measured. */
     var accent: Int? = null
     /** Showing: the host is visible and glass is on. The host draws nothing in the content only while this is true. */
@@ -104,6 +141,9 @@ internal class GlassMirror(context: Context, val host: View, val margin: Int, pr
     var fh = 0
     var ox = 0f
     var oy = 0f
+    /** Cumulative scale of [host] inside its window (e.g. Contacts' one-hand dial pad). */
+    var hostScaleX = 1f
+    var hostScaleY = 1f
     /** The part of the host to draw (mirror px), or null for all of it: a collapsing header's hidden part stays hidden. */
     var hostClip: android.graphics.Rect? = null
 
@@ -126,19 +166,91 @@ internal class PaintedBackdrop(context: Context, private val painter: (Canvas) -
  */
 internal class WindowBackdrop(context: Context, private val decor: View, private val content: View) : OffscreenView(context) {
     private val at = IntArray(2)
+    private val frameNode = android.graphics.RenderNode("NebulaWindowBackdrop")
+    private var recordedVersion = -1L
+    private var recordedW = 0
+    private var recordedH = 0
+    private var recordedAtX = Int.MIN_VALUE
+    private var recordedAtY = Int.MIN_VALUE
+
     /** Painted over the window (a dialog's dim behind it, so the glass refracts the scene as it is seen). */
     var veil = 0
+        set(value) { if (field != value) { field = value; bumpVersion() } }
+
+    override val contentVersion: Long get() = currentVersion
+
+    /** Marks the cached window snapshot stale so the next interactive frame records content once for all mirrors. */
+    fun markDirty() = bumpVersion()
+
+    fun release() {
+        frameNode.discardDisplayList()
+        recordedVersion = -1L
+    }
 
     override fun draw(canvas: Canvas) {
-        val save = canvas.save()
+        if (!canvas.isHardwareAccelerated) {
+            drawDirect(canvas)
+            drawVeil(canvas, veil)
+            return
+        }
+        decor.getLocationOnScreen(at)
+        val dx = at[0]
+        val dy = at[1]
+        val w = maxOf(width, dx + decor.width)
+        val h = maxOf(height, dy + decor.height)
+        if (w <= 0 || h <= 0) return
+        val ver = currentVersion
+        if (ver != recordedVersion || w != recordedW || h != recordedH ||
+            dx != recordedAtX || dy != recordedAtY || !frameNode.hasDisplayList()
+        ) {
+            frameNode.setPosition(0, 0, w, h)
+            val rc = frameNode.beginRecording(w, h)
+            try {
+                drawDirect(rc)
+            } finally {
+                frameNode.endRecording()
+            }
+            recordedVersion = ver
+            recordedW = w
+            recordedH = h
+            recordedAtX = dx
+            recordedAtY = dy
+        }
+        canvas.drawRenderNode(frameNode)
+        drawVeil(canvas, veil)
+    }
+
+    private fun drawDirect(canvas: Canvas) {
+        val s1 = canvas.save()
         decor.getLocationOnScreen(at)
         canvas.translate(at[0].toFloat(), at[1].toFloat())
         decor.background?.draw(canvas)
-        canvas.restoreToCount(save)
+        canvas.restoreToCount(s1)
+        val s2 = canvas.save()
         content.getLocationOnScreen(at)
         canvas.translate(at[0].toFloat() - content.scrollX, at[1].toFloat() - content.scrollY)
         content.draw(canvas)
-        canvas.restoreToCount(save)
+        canvas.restoreToCount(s2)
+    }
+}
+
+/**
+ * A menu's or dialog's backdrop: a still snapshot of the window it opened over ([bitmap], scaled to the owner's
+ * [ownerW] x [ownerH] at screen [x], [y]), with the dialog's dim ([veil]) on top. A separate window must not record
+ * another window's live views.
+ */
+internal class SnapshotBackdrop(context: Context, private val bitmap: android.graphics.Bitmap, private val x: Int,
+                                private val y: Int, private val ownerW: Int, private val ownerH: Int) : OffscreenView(context) {
+    var veil = 0
+        set(value) { if (field != value) { field = value; bumpVersion() } }
+    private val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+    private val dst = android.graphics.Rect()
+
+    override val contentVersion: Long get() = currentVersion
+
+    override fun draw(canvas: Canvas) {
+        dst.set(x, y, x + ownerW, y + ownerH)
+        canvas.drawBitmap(bitmap, null, dst, paint)
         drawVeil(canvas, veil)
     }
 }
