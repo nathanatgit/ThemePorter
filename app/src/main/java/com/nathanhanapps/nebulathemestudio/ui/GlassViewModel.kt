@@ -15,6 +15,7 @@ import dev.nebula.glass.GlobalStyle
 import dev.nebula.glass.LightSourceController
 import dev.nebula.glass.LockLayout
 import dev.nebula.glass.Shapes
+import dev.nebula.glass.StatusBarStyle
 import dev.nebula.glass.StudioPalette
 import dev.nebula.glass.StudioPaletteSync
 import dev.nebula.glass.Surface
@@ -212,6 +213,11 @@ class GlassViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setShapes(transform: Shapes.() -> Shapes) {
         store.setShapes(store.shapes.transform())
+        syncFromStore()
+    }
+
+    fun setStatusBar(transform: StatusBarStyle.() -> StatusBarStyle) {
+        store.setStatusBar(store.statusBar.transform())
         syncFromStore()
     }
 

@@ -101,6 +101,15 @@ object IconComposer {
         return Prepared(size, f, glyph, box, fr, tonePx, GlyphMath.tones(tonePx), fgTone)
     }
 
+    /** A notification has no replacement plate. Never return unsplit artwork as a solid square. */
+    fun notificationForeground(full: Bitmap, fg: Bitmap?, size: Int): Bitmap? {
+        fun pixels(b: Bitmap) = IntArray(size * size).also {
+            scaled(b, size).getPixels(it, 0, size, 0, 0, size, size)
+        }
+        val art = GlyphMath.notificationForeground(pixels(full), fg?.let(::pixels), size) ?: return null
+        return Bitmap.createBitmap(art, size, size, Bitmap.Config.ARGB_8888)
+    }
+
     /**
      * Full icon and foreground layer of an adaptive icon, drawn into [frame] of a size x size bitmap the way the
      * system shows them (each layer is 1.5x the visible icon; only the middle shows). Null when [d] is not adaptive.

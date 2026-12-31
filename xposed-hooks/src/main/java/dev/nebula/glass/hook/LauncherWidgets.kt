@@ -5,6 +5,7 @@ import dev.nebula.glass.hook.Host.TAG
 import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
+import android.graphics.Bitmap
 import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
@@ -90,9 +91,13 @@ class LauncherWidgets : IXposedHookLoadPackage {
     private val hosts = WeakHashMap<AppWidgetHostView, Styled>()
 
     /** Inner flat elements (task rows, day cells, chips) drawn as glass skins, by drawable identity. */
-    private class Inner(view: View, host: AppWidgetHostView) {
+    private enum class LayerKind { CONTROL, NOTE_ROW, OFFICE_BACKGROUND, ARTWORK }
+
+    private class Inner(view: View, host: AppWidgetHostView, val kind: LayerKind) {
         val view = java.lang.ref.WeakReference(view)
         val host = java.lang.ref.WeakReference(host)
+        var generation = -1
+        var artwork: Bitmap? = null
     }
     private val inner = WeakHashMap<Drawable, Inner>()
     private val innerDraws = HashSet<java.lang.reflect.Method>()
@@ -165,7 +170,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
         val content = contentOf(host)
         val backdrop = WallpaperBackdrop.sharedBlurred(host.context)
         val usable = st.enabled && tweak.glass && content != null && content.width > 0 && !backdrop.isLive && backdrop.bitmap != null
-        val panels = if (usable) findPanels(content!!, state) else emptyList()
+        val panels = if (usable) findPanels(host, content!!, state) else emptyList()
         // Picture-only widgets (one bitmap, e.g. KWGT) have no separable card: left stock (user decision),
         // unless containers are normalised, where every widget gets the same glass container.
         if (!usable || (panels.isEmpty() && !normalised(host))) { restore(host, state); return }
@@ -186,10 +191,12 @@ class LauncherWidgets : IXposedHookLoadPackage {
                 // compositor region, so the alpha (not skipping the draw) is what removes it.
                 if (hiddenCards.add(bg)) state.hiddenCards.add(bg)
                 (bg as InsetDrawable).drawable?.let { fadeBlur(it, true); bg.invalidateSelf() }
+            } else if (isNubiaArt(host, v)) {
+                trackInner((v as ImageView).drawable, v, host, LayerKind.ARTWORK)
             } else if (v is ImageView && isFlat(v.drawable)) {
                 if (!state.hiddenImages.containsKey(v)) state.hiddenImages[v] = v.imageAlpha
                 v.imageAlpha = 0
-            } else if (isFlat(v.background) && v.background !== state.hiddenBackgrounds[v]) {
+            } else if ((isFlat(v.background) || isSearchPlate(host, v)) && v.background !== state.hiddenBackgrounds[v]) {
                 state.hiddenBackgrounds[v] = v.background
                 v.background = null
             }
@@ -362,8 +369,13 @@ class LauncherWidgets : IXposedHookLoadPackage {
                     val light = inks[h] ?: return
                     val cur = XposedHelpers.getIntField(tv, "mCurTextColor")
                     if (android.graphics.Color.alpha(cur) == 0 || !neutral(cur)) return
-                    val isLight = android.graphics.Color.luminance(cur or 0xFF000000.toInt()) > 0.4f
-                    if (isLight == light) return
+                    if (light && tv.shadowRadius == 0f) {
+                        p.setObjectExtra("shadow", true)
+                        val dp = tv.resources.displayMetrics.density
+                        tv.paint.setShadowLayer(1.6f * dp, 0f, 0.45f * dp, 0x80000000.toInt())
+                    }
+                    val luminance = android.graphics.Color.luminance(cur or 0xFF000000.toInt())
+                    if (if (light) luminance > 0.92f else luminance < 0.08f) return
                     p.setObjectExtra("ink", cur)
                     XposedHelpers.setIntField(tv, "mCurTextColor", (cur and 0xFF000000.toInt()) or ((if (light) android.graphics.Color.WHITE else DARK_INK) and 0xFFFFFF))
                 } catch (_: Throwable) {}
@@ -413,10 +425,40 @@ class LauncherWidgets : IXposedHookLoadPackage {
         val dp = host.resources.displayMetrics.density
         val content = contentOf(host) ?: return
         val cardArea = content.width.toLong() * content.height
+        val pkg = host.appWidgetInfo?.provider?.packageName
+        // Tasks overlays transparent Glance hit targets and ripple masks on its glyphs.
+        // Drawing glass on those masks stacks offset rectangles over each checkbox and +.
+        if (pkg == "com.google.android.apps.tasks" &&
+            host.appWidgetInfo?.provider?.className == "com.google.android.apps.tasks.features.widgetlarge.ListWidgetProvider"
+        ) return
+        val provider = host.appWidgetInfo?.provider?.className
+        val oneNote = pkg == "com.microsoft.office.onenote" &&
+            (provider == "com.microsoft.office.onenote.ui.widget.ONMRecentsWidgetReceiver" ||
+                provider == "com.microsoft.office.onenote.ui.widget.ONMFullWidgetReceiver")
+        val agenda = pkg == "com.microsoft.office.outlook" && provider == "com.acompli.acompli.AgendaWidgetProvider"
         fun walk(v: View) {
             if (v.visibility != View.VISIBLE) return
             val small = v.width >= 16 * dp && v.height >= 16 * dp && v.width.toLong() * v.height * 4 < cardArea
-            if (small) {
+            val bg = v.background
+            // Adapter children arrive after RemoteViews layout and can be taller than
+            // a quarter of the card. Keep their state lists for presses and recycling.
+            val noteRow = (pkg == "cn.nubia.notepad.preset" || pkg == "com.tencent.androidqqmail") &&
+                v.width >= content.width * 0.8f && v.height >= 24 * dp &&
+                (bg?.current as? ColorDrawable)?.color == android.graphics.Color.WHITE
+            // Office actions sit directly on the widget glass in their idle state.
+            val kind = when {
+                noteRow -> LayerKind.NOTE_ROW
+                oneNote && v is android.widget.ImageButton -> LayerKind.OFFICE_BACKGROUND
+                agenda -> when (idName(v)) {
+                    "agenda_widget_header_root", "agenda_widget_footer_root" -> LayerKind.OFFICE_BACKGROUND
+                    "agenda_widget_v2_header_date_section", "agenda_new_event_button", "footer_text" -> LayerKind.OFFICE_BACKGROUND
+                    else -> null
+                }
+                else -> null
+            }
+            if (bg != null && kind != null) {
+                trackInner(bg, v, host, kind)
+            } else if (small) {
                 val d = (v as? ImageView)?.drawable?.takeIf { innerFill(it) != null } ?: v.background?.takeIf { innerFill(it) != null }
                 if (d != null) trackInner(d, v, host)
             }
@@ -434,9 +476,10 @@ class LauncherWidgets : IXposedHookLoadPackage {
         else -> null
     }
 
-    private fun trackInner(d: Drawable, v: View, host: AppWidgetHostView) {
-        if (inner[d]?.view?.get() === v) return
-        inner[d] = Inner(v, host)
+    private fun trackInner(d: Drawable, v: View, host: AppWidgetHostView, kind: LayerKind = LayerKind.CONTROL) {
+        val previous = inner[d]
+        if (previous?.view?.get() === v && previous.kind == kind && previous.host.get() === host) return
+        inner[d] = Inner(v, host, kind)
         val draw = d.javaClass.getMethod("draw", android.graphics.Canvas::class.java)
         if (innerDraws.add(draw)) {
             XposedBridge.hookMethod(draw, object : XC_MethodHook() {
@@ -457,6 +500,14 @@ class LauncherWidgets : IXposedHookLoadPackage {
         val host = t.host.get() ?: return false
         val st = GlassSettings[Surface.HOME_WIDGET, isNight(v)]
         if (!st.enabled || hosts[host]?.glass == null) return false
+        if (t.kind == LayerKind.ARTWORK) {
+            return d is BitmapDrawable && (v as? ImageView)?.drawable === d && drawArtwork(d, c, t)
+        }
+        if (t.kind != LayerKind.CONTROL && (v.isPressed || v.isFocused || v.isSelected)) return false
+        if (t.kind == LayerKind.NOTE_ROW) {
+            return v.background === d && (d.current as? ColorDrawable)?.color == android.graphics.Color.WHITE
+        }
+        if (t.kind == LayerKind.OFFICE_BACKGROUND) return v.background === d && innerFill(d.current) != null
         val fill = innerFill(d) ?: return false
         val color = when (fill) {
             is ColorDrawable -> fill.color
@@ -486,8 +537,7 @@ class LauncherWidgets : IXposedHookLoadPackage {
             fill is GradientDrawable -> evenCorners(fill.cornerRadii?.takeIf { it.size == 8 } ?: GlassSkin.uniform(fill.cornerRadius), half, dp)
             else -> GlassSkin.uniform(outlineRadius(v) ?: (10 * dp))
         }
-        val base = if (Looks.dark(isNight(v))) 0x38FFFFFF else 0x73FFFFFF
-        // Inner elements are lighter than the card, whatever the colour.
+        val base = if (Looks.dark(isNight(v)) || inks[host] == true) 0x38FFFFFF else 0x73FFFFFF
         val tint = Looks.body(Surface.HOME_WIDGET, st, isNight(v), base, INNER_TINT_ALPHA)
         skin.draw(c, skinRect, r, tint, 0.6f * st.glow, dp, st)
         return true
@@ -896,11 +946,65 @@ class LauncherWidgets : IXposedHookLoadPackage {
         host.setPadding(pad[0], pad[1], pad[2], pad[3])
     }
 
+    private fun isSearchPlate(host: AppWidgetHostView, v: View): Boolean =
+        v.background is LayerDrawable && host.appWidgetInfo?.provider?.packageName == "com.zte.mifavor.zsearch" &&
+            idName(v) == "background"
+
+    private fun isNubiaArt(host: AppWidgetHostView, v: View): Boolean =
+        v is ImageView && v.drawable is BitmapDrawable && idName(v) == "content" &&
+            host.appWidgetInfo?.provider?.let {
+                it.packageName == "com.zte.mifavor.variablewidget" &&
+                    it.className.substringAfterLast('.') in NUBIA_ART_PROVIDERS
+            } == true
+
+    // These providers bake glyphs and the card into a single image. Sample the
+    // dominant perimeter colour and soften only matching pixels in a cached copy.
+    private fun drawArtwork(d: BitmapDrawable, canvas: android.graphics.Canvas, t: Inner): Boolean {
+        val b = d.bitmap ?: return false
+        if (b.isRecycled || b.config == Bitmap.Config.HARDWARE || b.width < 32 || b.height < 32 ||
+            b.width.toLong() * b.height > 512_000L || d.colorFilter != null) return false
+        if (t.generation != b.generationId) {
+            t.artwork = translucentCard(b)
+            t.generation = b.generationId
+        }
+        val art = t.artwork ?: return false
+        canvas.drawBitmap(art, null, d.bounds, d.paint)
+        return true
+    }
+
+    private fun translucentCard(b: Bitmap): Bitmap? {
+        val w = b.width
+        val h = b.height
+        val samples = IntArray(64) { i ->
+            val u = 2 + i % 16
+            when (i / 16) {
+                0 -> b.getPixel(w * u / 20, h / 16)
+                1 -> b.getPixel(w * u / 20, h * 15 / 16)
+                2 -> b.getPixel(w / 16, h * u / 20)
+                else -> b.getPixel(w * 15 / 16, h * u / 20)
+            }
+        }
+        val base = samples.filter { it ushr 24 >= 192 }.maxByOrNull { p ->
+            samples.count { colourDistance(p, it) <= 24 }
+        } ?: return null
+        if (samples.count { it ushr 24 >= 192 && colourDistance(it, base) <= 32 } < 32) return null
+        val pixels = IntArray(w * h)
+        b.getPixels(pixels, 0, w, 0, 0, w, h)
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val delta = colourDistance(p, base)
+            if (delta >= 68) continue
+            val alpha = (p ushr 24) * (32 + delta) / 100
+            pixels[i] = (p and 0xFFFFFF) or (alpha shl 24)
+        }
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+    }
+
     /**
      * The widget's card: views inside the widget, covering at least a quarter of it, whose background
      * (or ImageView image) is a flat fill. Photos, icons and text are never touched.
      */
-    private fun findPanels(content: View, state: Styled): List<View> {
+    private fun findPanels(host: AppWidgetHostView, content: View, state: Styled): List<View> {
         val area = content.width.toLong() * content.height
         val out = ArrayList<View>()
         fun walk(v: View) {
@@ -912,7 +1016,8 @@ class LauncherWidgets : IXposedHookLoadPackage {
             val blur = v.background?.let(::isBlurCard) == true
             val whole = v.width.toLong() * v.height * 4 >= area * 3
             if (blur) { if (whole) out.add(v) }
-            else if (big && (hidden || hiddenImage || isFlat(v.background) || (v is ImageView && isFlat(v.drawable)))) out.add(v)
+            else if (big && (hidden || hiddenImage || isNubiaArt(host, v) || isSearchPlate(host, v) ||
+                    isFlat(v.background) || (v is ImageView && isFlat(v.drawable)))) out.add(v)
             if (v is ViewGroup && v !is android.widget.AdapterView<*>) for (i in 0 until v.childCount) walk(v.getChildAt(i))
         }
         walk(content)
@@ -1050,6 +1155,11 @@ class LauncherWidgets : IXposedHookLoadPackage {
     }
 
     companion object {
+        private val NUBIA_ART_PROVIDERS = setOf(
+            "BirthdayWidgetProvider", "TextAppWidgetProviderMedium", "ClockWidgetProviderMedium",
+            "StepAppWidgetProviderMedium", "AppEntryWidgetProviderMedium",
+        )
+
         /** The colour's opacity on an inner element at full intensity. */
         private const val INNER_TINT_ALPHA = 0x6B
         /** WCAG crossover between white and black text (relative luminance), and the band either side kept. */

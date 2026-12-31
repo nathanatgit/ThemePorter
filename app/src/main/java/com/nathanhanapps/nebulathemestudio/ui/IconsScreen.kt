@@ -103,16 +103,7 @@ fun IconsScreen(
                     }
                     if (style.appearance == IconAppearance.CLEAR || style.appearance == IconAppearance.TINTED) {
                         RowDivider()
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(16.dp)) {
-                            val tones = listOf(IconTone.AUTO to L("Auto"), IconTone.LIGHT to L("Light"), IconTone.DARK to L("Dark"))
-                            tones.forEachIndexed { i, (t, label) ->
-                                SegmentedButton(
-                                    selected = style.tone == t,
-                                    onClick = { vm.setTone(t) },
-                                    shape = SegmentedButtonDefaults.itemShape(i, tones.size),
-                                ) { Text(label) }
-                            }
-                        }
+                        IconToneControls(style.tone, vm::setTone)
                     }
                     if (style.appearance == IconAppearance.TINTED) {
                         TintControls(style, swatches, vm::setHue, vm::setSaturation, vm::setTint, vm::setTintIntensity)
@@ -255,26 +246,41 @@ private fun AppearanceTile(label: String, image: Bitmap?, selected: Boolean, onC
 }
 
 @Composable
-private fun TintControls(
+internal fun IconToneControls(tone: IconTone, onTone: (IconTone) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(16.dp)) {
+        val tones = listOf(IconTone.AUTO to L("Auto"), IconTone.LIGHT to L("Light"), IconTone.DARK to L("Dark"))
+        tones.forEachIndexed { i, (t, label) ->
+            SegmentedButton(
+                selected = tone == t,
+                onClick = { onTone(t) },
+                shape = SegmentedButtonDefaults.itemShape(i, tones.size),
+            ) { Text(label) }
+        }
+    }
+}
+
+@Composable
+internal fun TintControls(
     style: dev.nebula.glass.IconStyle,
     swatches: List<Int>,
     onHue: (Float) -> Unit,
     onSaturation: (Float) -> Unit,
     onTint: (Int) -> Unit,
     onIntensity: (Int) -> Unit,
+    foreground: Boolean = false,
 ) {
     val tint = style.tint
     val hsv = floatArrayOf(style.hue, dev.nebula.glass.IconStyle.hsvSaturation(tint), dev.nebula.glass.IconStyle.hsvValue(tint))
     Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(L("Background hue"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(if (foreground) L("Icon hue") else L("Background hue"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text("${hsv[0].roundToInt()}°", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         GlassSlider(value = hsv[0], range = 0f..359f, onValueChange = { h ->
             onHue(h)
         })
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(L("Background saturation"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(if (foreground) L("Icon saturation") else L("Background saturation"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text("${(hsv[1] * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         GlassSlider(value = hsv[1], range = 0f..1f, onValueChange = { s ->

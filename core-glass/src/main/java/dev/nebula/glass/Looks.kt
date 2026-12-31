@@ -193,6 +193,10 @@ object Looks {
         refreshAccessibility(ctx)
     }
 
+    // Keep pale keycaps distinct over white apps, even at the default 55% frost.
+    private const val KEYBOARD_DAY_RGB = 0xCBD1DA
+    const val KEYBOARD_FALLBACK_DAY = (0xDC shl 24) or KEYBOARD_DAY_RGB
+
     fun tint(s: Surface, night: Boolean): Int = when (s) {
         Surface.APP_ICONS -> if (dark(night)) 0x3014161C else 0x34FFFFFF
         Surface.FOLDER -> if (dark(night)) 0x3618181C else 0x38FFFFFF
@@ -205,8 +209,7 @@ object Looks {
         Surface.NOTIFICATION -> if (dark(night)) 0x521C1C1E else 0x1EFFFFFF
         Surface.CONTROL_CENTER -> if (dark(night)) 0x4826262A else 0x28FFFFFF
         Surface.WIDGET_BOARD -> if (dark(night)) 0x9E1C1C1E.toInt() else 0xA6FAFAFC.toInt()
-        // iOS 26 keyboard sheet over live cross-window blur: milky translucent white in light mode, obsidian glass in dark.
-        Surface.KEYBOARD -> if (dark(night)) 0xB818181E.toInt() else 0xC8F5F7FA.toInt()
+        Surface.KEYBOARD -> if (dark(night)) 0xB818181E.toInt() else (0xC8 shl 24) or KEYBOARD_DAY_RGB
         else -> if (dark(night)) 0x28101014 else 0x30FFFFFF
     }
 

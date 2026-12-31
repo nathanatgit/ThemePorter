@@ -80,6 +80,7 @@ fun HomeScreen(
     icons: IconsUiState,
     glassViewModel: GlassViewModel,
     onOpenIcons: () -> Unit,
+    onOpenStatusBar: () -> Unit,
     onOpenPart: (StudioPart) -> Unit,
     onTogglePart: (StudioPart, Boolean) -> Unit,
     onRestart: () -> Unit,
@@ -94,8 +95,8 @@ fun HomeScreen(
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().layerBackdrop(pageBackdrop)) {
             when (tab) {
-                HubTab.STYLE -> StyleTab(glass, icons, glassViewModel, onOpenIcons, onOpenPart)
-                HubTab.SETTINGS -> SettingsTab(glass, onTogglePart, onRestart, onExport, onImport)
+                HubTab.STYLE -> StyleTab(glass, icons, glassViewModel, onOpenIcons, onOpenStatusBar, onOpenPart)
+                HubTab.SETTINGS -> SettingsTab(glass, onOpenStatusBar, onTogglePart, onRestart, onExport, onImport)
             }
         }
         LiquidBottomTabs(
@@ -133,6 +134,7 @@ private fun HubHeader(glass: GlassUiState, onRestart: (() -> Unit)?) {
 @Composable
 private fun SettingsTab(
     glass: GlassUiState,
+    onOpenStatusBar: () -> Unit,
     onTogglePart: (StudioPart, Boolean) -> Unit,
     onRestart: () -> Unit,
     onExport: () -> Unit,
@@ -156,6 +158,22 @@ private fun SettingsTab(
                     )
                     if (i < parts.lastIndex) RowDivider()
                 }
+            }
+        }
+        item {
+            Spacer(Modifier.height(10.dp))
+            GroupCard {
+                SettingRow(
+                    title = L("Notification bar"),
+                    subtitle = if (glass.config.statusBar.isActive) {
+                        statusBarSummary(glass.config.statusBar)
+                    } else {
+                        L("Icons, count limit and iOS-style status bar")
+                    },
+                    icon = R.drawable.ic_bell,
+                    badgeColor = 0xFF0A84FF,
+                    onClick = onOpenStatusBar,
+                )
             }
         }
         item { SectionLabel(L("Backup")) }
@@ -249,7 +267,7 @@ private fun AboutCard() {
 }
 
 /**
- * Everything that changes how things look: a gallery of portrait previews (app icons and each glass part, drawn on
+ * Everything that changes how things look: a gallery of 3:4 portrait previews (app icons and each glass part, drawn on
  * the real screen over the current wallpaper; tap one to adjust it), then the shared Glass look's controls.
  */
 @Composable
@@ -258,13 +276,14 @@ private fun StyleTab(
     icons: IconsUiState,
     glassViewModel: GlassViewModel,
     onOpenIcons: () -> Unit,
+    onOpenStatusBar: () -> Unit,
     onOpenPart: (StudioPart) -> Unit,
 ) = GlassEditorHost(glassViewModel) { actions ->
   // The previews stay pinned at the top (as on the App icons page) while the glass controls scroll under them.
   Column(Modifier.fillMaxSize()) {
     HubHeader(glass, null)
     SectionLabel(L("Preview"))
-    PreviewGallery(glass, icons, glassViewModel, onOpenIcons, onOpenPart)
+    PreviewGallery(glass, icons, glassViewModel, onOpenIcons, onOpenStatusBar, onOpenPart)
     Text(
         L("Tap a preview to adjust that part"),
         style = MaterialTheme.typography.bodySmall,
@@ -306,6 +325,7 @@ private fun PreviewGallery(
     icons: IconsUiState,
     vm: GlassViewModel,
     onOpenIcons: () -> Unit,
+    onOpenStatusBar: () -> Unit,
     onOpenPart: (StudioPart) -> Unit,
 ) {
     val parts = StudioPart.all.filter { it.scope != null }
@@ -315,9 +335,22 @@ private fun PreviewGallery(
     ) {
         item {
             GalleryCard(L("App icons"), appearanceSummary(icons), onOpenIcons) {
-                icons.portrait?.let {
+                icons.galleryPreview?.let {
                     Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 }
+            }
+        }
+        item {
+            val statusBar = glass.config.statusBar
+            GalleryCard(L("Notification bar"), statusBarSummary(statusBar), onOpenStatusBar) {
+                StatusBarPreviewStrip(
+                    style = statusBar,
+                    previewIcons = icons.styledIcons,
+                    wallpaper = glass.wallpaper,
+                    darkBar = glass.editingDark,
+                    compact = true,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
         items(parts, key = { it.scope!!.key }) { part ->
@@ -332,7 +365,7 @@ private fun PreviewGallery(
                 },
                 onClick = { onOpenPart(part) },
             ) {
-                PartPreview(vm, part.scope, icons.styledIcons, Modifier.fillMaxSize())
+                PartPreview(vm, part.scope, icons.styledIcons, Modifier.fillMaxSize(), gallery = true)
             }
         }
     }
@@ -340,9 +373,9 @@ private fun PreviewGallery(
 
 @Composable
 private fun GalleryCard(title: String, subtitle: String, onClick: () -> Unit, preview: @Composable () -> Unit) {
-    Column(Modifier.width(138.dp)) {
+    Column(Modifier.width(144.dp)) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(9f / 17f).clip(RoundedCornerShape(22.dp))
+            Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(22.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         ) {
             preview()

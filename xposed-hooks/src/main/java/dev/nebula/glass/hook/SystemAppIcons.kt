@@ -66,7 +66,7 @@ class SystemAppIcons : IXposedHookLoadPackage {
         val m = apm.getDeclaredMethod("loadUnbadgedItemIcon", PackageItemInfo::class.java, ApplicationInfo::class.java)
         XposedBridge.hookMethod(m, object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
-                if (inside.get() == true) return
+                if (inside.get() == true || bypass.get() == true) return
                 try {
                     val original = p.result as? Drawable ?: return
                     styled(p.thisObject as PackageManager, p.args[0] as PackageItemInfo, original)?.let { p.result = it }
@@ -155,13 +155,21 @@ class SystemAppIcons : IXposedHookLoadPackage {
         return app
     }
 
-    private companion object {
-        const val TAG = Host.TAG
-        const val SIZE = 192
-        const val WAIT_MS = 250L
+    internal companion object {
+        private const val TAG = Host.TAG
+        private const val SIZE = 192
+        private const val WAIT_MS = 250L
         /** On the main thread a frame matters more than one styled icon: wait less, show it next time. */
-        const val WAIT_MAIN_MS = 60L
-        val PACKAGES = setOf("com.android.settings", "com.android.systemui")
-        val NONE: Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8)
+        private const val WAIT_MAIN_MS = 60L
+        private val PACKAGES = setOf("com.android.settings", "com.android.systemui")
+        private val NONE: Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8)
+        /** Set while another hook fetches an unstyled native icon (e.g. status bar app icons). */
+        internal val bypass = ThreadLocal<Boolean>()
+
+        internal inline fun <T> runUnstyled(block: () -> T): T {
+            val prev = bypass.get()
+            bypass.set(true)
+            return try { block() } finally { if (prev == null) bypass.remove() else bypass.set(prev) }
+        }
     }
 }

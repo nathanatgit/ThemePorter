@@ -37,7 +37,7 @@ enum class Surface(
     /** Tab bars, search fields, buttons, dial keys and menus in the stock Phone, Contacts, Messages, Gallery, Search, Files and Settings. */
     SYSTEM_APPS("systemApps", "System apps (Experimental)", "Phone, Contacts, Messages, Gallery, Search, Files, Settings, Clock, Calculator", true, "app's own shape"),
     /** Keyboard sheet, keys and popups in Gboard and supported third-party IMEs (portrait, landscape, floating). */
-    KEYBOARD("keyboard", "Keyboard (Experimental)", "Gboard, QQ, WeType, Sogou, Palm, Doubao, iFlytek", true, "28 dp / 24 dp");
+    KEYBOARD("keyboard", "Keyboard (Experimental)", "Gboard, QQ, WeType, Sogou, Doubao, iFlytek", true, "28 dp / 24 dp");
 
     val isText get() = !hasCorner
 
@@ -761,6 +761,8 @@ data class GlassConfig(
     val icons: IconStyle = IconStyle(),
     /** The Light preset's per-part Dim ([ThemePreset.dims]). */
     val dims: Map<Surface, Int> = emptyMap(),
+    /** Status bar notification & system icon customization. */
+    val statusBar: StatusBarStyle = StatusBarStyle(),
 ) {
     val light: ThemePreset get() = ThemePreset(global, own, follow, dims)
 
@@ -791,6 +793,7 @@ data class GlassConfig(
             .put("shapes", shapes.toJson())
             .put(WidgetTweak.KEY, WidgetTweak.mapToJson(widgets))
             .put(IconStyle.KEY, icons.toJson())
+            .put(StatusBarStyle.KEY, statusBar.toJson())
         for (s in Surface.values()) {
             val e = JSONObject().put("on", isOn(s))
             own[s]?.let { e.put("look", it.toJson()) }
@@ -837,6 +840,7 @@ data class GlassConfig(
                     WidgetTweak.mapFromJson(o.optJSONObject(WidgetTweak.KEY)),
                     IconStyle.fromJson(o.optJSONObject(IconStyle.KEY)),
                     dims,
+                    StatusBarStyle.fromJson(o.optJSONObject(StatusBarStyle.KEY)),
                 )
             } catch (_: Exception) { defaults() }
         }
@@ -873,7 +877,6 @@ object GlassSettings {
         "com.tencent.wetype",
         "com.sohu.inputmethod.sogou",
         "com.sohu.inputmethod.sogou.nubia",
-        "com.xinshuru.inputmethod",
         "com.bytedance.android.doubaoime",
         "com.iflytek.inputmethod",
     )

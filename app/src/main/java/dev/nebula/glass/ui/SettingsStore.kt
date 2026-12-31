@@ -12,6 +12,7 @@ import dev.nebula.glass.GlobalStyle
 import dev.nebula.glass.IconStyle
 import dev.nebula.glass.LockLayout
 import dev.nebula.glass.Shapes
+import dev.nebula.glass.StatusBarStyle
 import dev.nebula.glass.Surface
 import dev.nebula.glass.ThemePreset
 import io.github.libxposed.service.XposedService
@@ -44,6 +45,16 @@ class SettingsStore(private val ctx: Context) {
         XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
             override fun onServiceBind(s: XposedService) {
                 service = s
+                // Vector retains previously granted scope after scope.list changes.
+                try {
+                    if (!prefs.getBoolean(PALM_SCOPE_MIGRATED, false)) {
+                        val palm = "com.xinshuru.inputmethod"
+                        if (palm in s.scope) s.removeScope(listOf(palm))
+                        if (palm !in s.scope) prefs.edit().putBoolean(PALM_SCOPE_MIGRATED, true).apply()
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Could not remove Palm from scope", t)
+                }
                 try {
                     Log.i(TAG, "Xposed service bound: ${s.frameworkName} ${s.frameworkVersion} API ${s.apiVersion}")
                 } catch (t: Throwable) {
@@ -188,6 +199,10 @@ class SettingsStore(private val ctx: Context) {
         persistAndBroadcast()
     }
 
+    val statusBar get() = config.statusBar
+
+    fun setStatusBar(s: StatusBarStyle) = commit(config.copy(statusBar = s))
+
     /** Pick up what the editor saved meanwhile, unless a change of our own is still waiting to be written. */
     fun reload() {
         if (!main.hasCallbacks(push)) config = GlassConfig.parse(prefs.getString(GlassSettings.KEY, null))
@@ -209,7 +224,7 @@ class SettingsStore(private val ctx: Context) {
      */
     fun importJson(raw: String): Boolean = try {
         val obj = JSONObject(raw.trim())
-        if (!obj.has("global") && !obj.has("lockLayout") && !obj.has("shapes") && !obj.has("widgets") && !obj.has(IconStyle.KEY)) {
+        if (!obj.has("global") && !obj.has("lockLayout") && !obj.has("shapes") && !obj.has("widgets") && !obj.has(IconStyle.KEY) && !obj.has(StatusBarStyle.KEY)) {
             false
         } else {
             main.removeCallbacks(push)
@@ -266,6 +281,7 @@ class SettingsStore(private val ctx: Context) {
          * which Vector does not serve to API 102 modules: v1.1.1 users carry settings over with Backup / Restore.
          */
         private const val LOCAL_PREFS = "studio"
+        private const val PALM_SCOPE_MIGRATED = "palm_scope_migrated"
         @Volatile private var shared: SettingsStore? = null
 
         /** The one store the app's screens share, so their edits never overwrite each other. */

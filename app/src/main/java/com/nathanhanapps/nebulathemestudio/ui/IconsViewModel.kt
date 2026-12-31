@@ -69,8 +69,8 @@ data class IconsUiState(
     val style: IconStyle = IconStyle(),
     /** Home-screen mock with real installed apps in the current style. */
     val preview: Bitmap? = null,
-    /** The same mock in portrait (3 columns), for the Style tab's gallery. */
-    val portrait: Bitmap? = null,
+    /** Three rows of two icons without labels, for the Style tab's gallery. */
+    val galleryPreview: Bitmap? = null,
     /** Installed apps' icons in the current style, for the glass previews' folders, dock and cards. */
     val styledIcons: List<dev.nebula.glass.ui.PreviewIcon> = emptyList(),
     /** One sample icon in each appearance, for the appearance picker (Default, Dark, Clear, Tinted). */
@@ -623,16 +623,16 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
                 val render = st.render(night)
                 val icons = preps.map { (s, p) -> Triple(s.label, p?.let { renderIcon(it, render, st) } ?: s.raw, p) }
                 val preview = mock(icons, st, night)
-                val portrait = mock(icons, st, night, w = 540, h = 960, columns = 3, icon = 120f, top = 150f, rowStep = 210f, label = 24f)
+                val galleryPreview = mock(icons, st, night, w = 540, h = 720, columns = 2, rows = 3, icon = 172f, top = 50f, rowStep = 224f, label = 0f)
                 val tiles = (0 until 4).map { i ->
                     val p = preps.firstOrNull()?.second ?: return@map null
                     val t = st.copy(appearance = IconAppearance.values()[i])
                     tile(renderIcon(p, t.render(night), t), t.render(night), night)
                 }
-                Triple(preview, portrait, tiles) to icons.map { dev.nebula.glass.ui.PreviewIcon(it.first, it.second) }
+                Triple(preview, galleryPreview, tiles) to icons.map { dev.nebula.glass.ui.PreviewIcon(it.first, it.second) }
             }
             val (views, styled) = out
-            mutable.update { it.copy(preview = views.first, portrait = views.second, tiles = views.third, styledIcons = styled) }
+            mutable.update { it.copy(preview = views.first, galleryPreview = views.second, tiles = views.third, styledIcons = styled) }
         }
     }
 
@@ -677,7 +677,7 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
     /** Home-screen grid (4 x 2 by default) over the wallpaper (or a soft gradient when it cannot be read). */
     private fun mock(
         icons: List<Triple<String, Bitmap, IconComposer.Prepared?>>, st: IconStyle, night: Boolean,
-        w: Int = 1080, h: Int = 600, columns: Int = 4, icon: Float = 176f, top: Float = 56f, rowStep: Float = 272f, label: Float = 30f,
+        w: Int = 1080, h: Int = 600, columns: Int = 4, rows: Int = 2, icon: Float = 176f, top: Float = 56f, rowStep: Float = 272f, label: Float = 30f,
     ): Bitmap {
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
@@ -700,14 +700,14 @@ class IconsViewModel(application: Application) : AndroidViewModel(application) {
         val plateNight = st.tone.dark(night)
         val look = store.config.style(Surface.APP_ICONS, plateNight)
         val blurred = if (clear) blurredCopy(out, PLATE_BLUR_PX * look.blur / 100f) else null
-        for ((i, t) in icons.take(8).withIndex()) {
+        for ((i, t) in icons.take(columns * rows).withIndex()) {
             val cx = cellW * (i % columns) + cellW / 2
             val y = top + (i / columns) * rowStep
             val box = RectF(cx - icon / 2, y, cx + icon / 2, y + icon)
             if (blurred != null) drawPlate(c, box, blurred, st, look, plateNight)
             if (st.isActive) outline(c, box, st, store.config.style(Surface.APP_ICONS, st.tone.dark(night)))
             c.drawBitmap(t.second, null, box, bmpPaint)
-            c.drawText(t.first.take(10), cx, box.bottom + label * 1.45f, labelPaint)
+            if (label > 0f) c.drawText(t.first.take(10), cx, box.bottom + label * 1.45f, labelPaint)
         }
         return out
     }

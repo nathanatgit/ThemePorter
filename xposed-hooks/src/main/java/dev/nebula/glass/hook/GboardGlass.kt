@@ -962,7 +962,7 @@ class GboardGlass : IXposedHookLoadPackage {
         val base = if (hasLiveBlur) {
             Looks.body(Surface.KEYBOARD, st, night)
         } else {
-            val fallback = if (Looks.dark(night)) FALLBACK_SHEET_NIGHT else FALLBACK_SHEET_DAY
+            val fallback = if (Looks.dark(night)) FALLBACK_SHEET_NIGHT else Looks.KEYBOARD_FALLBACK_DAY
             Looks.body(Surface.KEYBOARD, st, night, builtIn = fallback)
         }
         return scaleAlpha(base, alpha)
@@ -1787,7 +1787,6 @@ class GboardGlass : IXposedHookLoadPackage {
         private const val CORNER_FLOATING_DP = 24f
         private const val DEFAULT_KEY_RADIUS_DP = 8f
         private const val MIN_KEY_RADIUS_DP = 7.5f
-        private const val FALLBACK_SHEET_DAY = 0xDCF0F2F6.toInt()
         private const val FALLBACK_SHEET_NIGHT = 0xDC1A1A20.toInt()
         private const val POPUP_DAY = 0xF4FAFBFD.toInt()
         private const val POPUP_NIGHT = 0xF224242A.toInt()

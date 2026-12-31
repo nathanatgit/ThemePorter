@@ -20,6 +20,7 @@ import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.DrawableWrapper
@@ -60,7 +61,6 @@ import kotlin.math.min
  * Multi-IME iOS 26 style Liquid Glass engine covering third-party and OEM Android IMEs:
  * QQ (`com.tencent.qqpinyin`), WeType / WeChat (`com.tencent.wetype`, service in `:hld`),
  * Sogou (`com.sohu.inputmethod.sogou`, `com.sohu.inputmethod.sogou.nubia`),
- * Palm / Xinshuru (`com.xinshuru.inputmethod`, service in `.service`),
  * Doubao (`com.bytedance.android.doubaoime`), and iFlytek (`com.iflytek.inputmethod`).
  *
  * Handles both View-based and custom Canvas-drawn keyboard architectures across:
@@ -111,6 +111,24 @@ class ImeGlass : IXposedHookLoadPackage {
         }
     }
 
+    // Leave host layout and gestures intact while a glass overlay covers a sibling.
+    private class CoveredLayer {
+        private var hidden: View? = null
+        private var previousAlpha = 1f
+
+        fun cover(view: View?) {
+            if (hidden !== view) {
+                hidden?.let { if (it.transitionAlpha == 0f) it.transitionAlpha = previousAlpha }
+                hidden = null
+            }
+            if (view != null && view.transitionAlpha != 0f) {
+                previousAlpha = view.transitionAlpha
+                hidden = view
+                view.transitionAlpha = 0f
+            }
+        }
+    }
+
     private class RootState(val decor: View) {
         val sheetBlur = BlurSlot()
         val extractBlur = BlurSlot()
@@ -119,6 +137,9 @@ class ImeGlass : IXposedHookLoadPackage {
         var navRef: WeakReference<View>? = null
         var extractRef: WeakReference<View>? = null
         var preDrawInstalled = false
+        val coveredGrid = CoveredLayer()
+        val coveredToolbar = CoveredLayer()
+
         var detectedNight: Boolean? = null
         var extractNight: Boolean? = null
         var bgLuminance: Float = Float.NaN
@@ -139,6 +160,8 @@ class ImeGlass : IXposedHookLoadPackage {
         var activeMode: Mode = Mode.PORTRAIT
 
         fun hideAll() {
+            coveredGrid.cover(null)
+            coveredToolbar.cover(null)
             sheetBlur.hide()
             extractBlur.hide()
             lastL = Float.NaN
@@ -159,6 +182,7 @@ class ImeGlass : IXposedHookLoadPackage {
 
     private var installed = false
     private var hostPkg = ""
+    private var isSogou = false
     private var hostProc = ""
     private var shellEnabled = true
     private var receiverAttached = false
@@ -209,6 +233,7 @@ class ImeGlass : IXposedHookLoadPackage {
         if (app.packageName !in SUPPORTED_PKGS || installed) return
         installed = true
         hostPkg = app.packageName
+        isSogou = hostPkg == "com.sohu.inputmethod.sogou" || hostPkg == "com.sohu.inputmethod.sogou.nubia"
         hostProc = app.processName
         HookSettings.load()
         GlassSettings.addListener { main.post { redrawAll() } }
@@ -557,7 +582,7 @@ class ImeGlass : IXposedHookLoadPackage {
      */
     private fun prepareCanvasContext(c: Canvas): Boolean {
         if (!on() || paintingGlass) return false
-        if (c.isHardwareAccelerated) return drawCtx.depth > 0
+        if (c.isHardwareAccelerated) return drawCtx.depth > 0 && !isSogouToolkit(drawCtx.view)
         if (Looper.myLooper() != Looper.getMainLooper()) return false
         val cw = c.width
         val ch = c.height
@@ -609,7 +634,55 @@ class ImeGlass : IXposedHookLoadPackage {
         if (swCls != hwCls) hookCanvasClass(swCls)
     }
 
+    // iFlytek uses one oversized private-use glyph for each modifier label.
+    // Keep the host's alignment and color, including the two halves of 中/英.
+    private fun hookFlyLabels(canvasCls: Class<*>) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                canvasCls, "drawText", String::class.java, Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType,
+                Paint::class.java, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) = guard("iFlytek key label") {
+                        if (!on() || paintingGlass || drawCtx.depth == 0 || drawCtx.inPopup || drawCtx.inExtract) return@guard
+                        val original = p.args[0] as? String ?: return@guard
+                        if (original.length != 1 || p.args[1] != 0 || p.args[2] != 1) return@guard
+                        val label = when (original[0].code) {
+                            61019 -> "ab"
+                            61021 -> "123"
+                            61025 -> "符"
+                            61034 -> "中"
+                            61035 -> "/英"
+                            61018 -> "搜索"
+                            61010 -> "，"
+                            61011 -> "。"
+                            else -> return@guard
+                        }
+                        val source = p.args[5] as Paint
+                        if (source.textSize < 48f * drawCtx.dp ||
+                            drawCtx.view?.javaClass?.simpleName != "InputGridRootView") return@guard
+                        val bounds = Rect()
+                        source.getTextBounds(original, 0, 1, bounds)
+                        val center = (p.args[4] as Float) + bounds.exactCenterY()
+                        val font = Paint(source).apply {
+                            typeface = Typeface.DEFAULT
+                            textSize = source.textSize * 0.205f
+                            isFakeBoldText = false
+                        }
+                        font.getTextBounds(label, 0, label.length, bounds)
+                        p.args[0] = label
+                        p.args[2] = label.length
+                        p.args[4] = center - bounds.exactCenterY()
+                        p.args[5] = font
+                    }
+                },
+            )
+        } catch (t: Throwable) { Log.w(TAG, "iFlytek label hook unavailable", t) }
+    }
+
     private fun hookCanvasClass(canvasCls: Class<*>) {
+        if (hostPkg == "com.iflytek.inputmethod" && canvasCls.name == "android.graphics.BaseRecordingCanvas") {
+            hookFlyLabels(canvasCls)
+        }
         // 1. drawColor / drawRGB / drawARGB / drawPaint
         val drawColorHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(p: MethodHookParam) = guard("ime drawColor") {
@@ -1036,6 +1109,17 @@ class ImeGlass : IXposedHookLoadPackage {
 
         val color = paint.color
         val alpha = if (paint.shader != null) paint.alpha else (color ushr 24)
+        // WeType varies shadow opacity by theme. Its underlay is a key-wide strip
+        // one dp taller than the corner diameter, below the 22dp key height cutoff.
+        if (hostPkg == "com.tencent.wetype" && !drawCtx.inPopup && !drawCtx.inExtract &&
+            rx >= 3f * dp && rw >= 18f * dp && rh < 22f * dp &&
+            abs(rh - 2f * rx - dp) <= 1.5f && paint.shader == null &&
+            alpha in 1..254 && (color and 0x00FFFFFF) == 0 &&
+            drawCtx.view?.javaClass?.simpleName?.endsWith("Keyboard") == true
+        ) {
+            if (traceBudget > 0) trace("wetShadow ${rw.toInt()}x${rh.toInt()} #${Integer.toHexString(color)}")
+            return true
+        }
         if (alpha < 0x78) return false
 
         // Popup window key-preview / long-press popup body.
@@ -1125,6 +1209,16 @@ class ImeGlass : IXposedHookLoadPackage {
         val rw = b.width().toFloat()
         val rh = b.height().toFloat()
 
+        // Large nine-key mode splits the opaque candidate skin across the logo and toolbar.
+        // Neither piece reaches the full-width backdrop threshold.
+        val view = drawCtx.view
+        if (isSogou && !drawCtx.inExtract && view != null && rw >= sw * 0.30f &&
+            ((isNinePatch && rh in (32f * dp)..(80f * dp)) ||
+                (d is ColorDrawable && rh in (8f * dp)..(16f * dp))) &&
+            rw >= view.width * 0.70f &&
+            view.javaClass.simpleName in SOGOU_CANDIDATE_VIEWS
+        ) return true
+
         // 1. Suppress full-keyboard / toolbar / bottom-strip opaque drawable backdrops.
         val isFullBackdrop = rw >= sw * 0.78f && rh >= 8f * dp &&
             (rh >= sh * 0.35f || rh <= 76f * dp || drawCtx.inExtract)
@@ -1161,7 +1255,15 @@ class ImeGlass : IXposedHookLoadPackage {
             val accent = saturatedOrNull(color)
             val role = classifyColorToKeyRole(color, accent, drawCtx.night, state)
             tmpRectF.set(b)
-            if (isNinePatch && d.getPadding(padRect)) {
+            // QQ's bitmap and Sogou's nine-key patches include the gutter. Inset
+            // only the painted face and still clear the entire cached cell below.
+            if (hostPkg == "com.tencent.qqpinyin" && isNinePatch && !c.isHardwareAccelerated) {
+                tmpRectF.inset(2.5f * dp, 3.5f * dp)
+            } else if (isSogou && isNinePatch && view?.javaClass?.simpleName == "KeyboardRootComponentView" &&
+                rw >= 54f * dp && rh >= 38f * dp
+            ) {
+                tmpRectF.inset(3f * dp, 3f * dp)
+            } else if (isNinePatch && d.getPadding(padRect)) {
                 val maxPadX = (rw * 0.14f).toInt()
                 val maxPadY = (rh * 0.14f).toInt()
                 val pl = padRect.left.coerceIn(0, maxPadX)
@@ -1363,6 +1465,51 @@ class ImeGlass : IXposedHookLoadPackage {
 
     private fun stateOf(decor: View): RootState = roots.getOrPut(decor) { RootState(decor) }
 
+    private var flyGridId = -1
+    private var flySpeechId = -1
+
+    // Reuse the live sheet behind the speech overlay. Keep the keyboard laid out
+    // and receiving the original long press, hiding only its visual layer.
+    private fun updateFlySpeech(state: RootState) {
+        val decor = state.decor
+        if (flyGridId == -1) {
+            flyGridId = decor.resources.getIdentifier("input_content_linearlayout", "id", hostPkg)
+            flySpeechId = decor.resources.getIdentifier("space_speech_menus", "id", hostPkg)
+        }
+        if (flyGridId <= 0 || flySpeechId <= 0) return
+        val menu = decor.findViewById<View>(flySpeechId)
+        val grid = if (menu?.isShown == true && menu.width > 0 && menu.height > 0)
+            decor.findViewById<View>(flyGridId) else null
+        state.coveredGrid.cover(grid)
+    }
+
+    private var doubaoBoardId = -1
+
+    // Doubao mounts its toolbox above both the cached key bitmap and the candidate bar.
+    private fun updateDoubaoToolbox(state: RootState) {
+        val decor = state.decor
+        if (doubaoBoardId == -1) {
+            doubaoBoardId = decor.resources.getIdentifier("keyboard_main_container_area", "id", hostPkg)
+        }
+        val board = if (doubaoBoardId > 0) decor.findViewById<View>(doubaoBoardId) as? ViewGroup else null
+        var grid: View? = null
+        var toolbar: View? = null
+        var open = false
+        if (board != null && board.isShown) {
+            for (i in 0 until board.childCount) {
+                val child = board.getChildAt(i)
+                if (child.visibility != View.VISIBLE) continue
+                when (child.javaClass.simpleName) {
+                    "KeyboardView" -> grid = child
+                    "CandidateToolbarHostLayout" -> toolbar = child
+                    "ToolboxKeyboardView" -> open = child.alpha > 0f && child.width > 0 && child.height > 0
+                }
+            }
+        }
+        state.coveredGrid.cover(if (open) grid else null)
+        state.coveredToolbar.cover(if (open) toolbar else null)
+    }
+
     private fun ensurePreDraw(state: RootState, isFloatWin: Boolean) {
         if (state.preDrawInstalled) return
         state.preDrawInstalled = true
@@ -1393,6 +1540,10 @@ class ImeGlass : IXposedHookLoadPackage {
                             decor.invalidate()
                         }
                         return@guard
+                    }
+                    if (!isFloatWin) when (hostPkg) {
+                        "com.iflytek.inputmethod" -> updateFlySpeech(state)
+                        "com.bytedance.android.doubaoime" -> updateDoubaoToolbox(state)
                     }
                     val hasExt = !isFloatWin && computeExtractBounds(state, sheetRect.top, dp, extractRect)
                     val extMoved = if (hasExt) {
@@ -1820,7 +1971,7 @@ class ImeGlass : IXposedHookLoadPackage {
         val base = if (hasLiveBlur) {
             Looks.body(Surface.KEYBOARD, st, night)
         } else {
-            val fallback = if (Looks.dark(night)) FALLBACK_SHEET_NIGHT else FALLBACK_SHEET_DAY
+            val fallback = if (Looks.dark(night)) FALLBACK_SHEET_NIGHT else Looks.KEYBOARD_FALLBACK_DAY
             Looks.body(Surface.KEYBOARD, st, night, builtIn = fallback)
         }
         return scaleAlpha(base, alpha)
@@ -1935,6 +2086,11 @@ class ImeGlass : IXposedHookLoadPackage {
             cls.contains("ExtractTextLayout") ||
             cls.contains("ExtractEditLayout")
 
+    // The toolkit clips its pager to the outline of its background. Skipping the
+    // initial background draw can leave that outline empty until the next layout.
+    private fun isSogouToolkit(v: View?) =
+        isSogou && v?.javaClass?.simpleName == "ToolkitBounceContainer"
+
     private fun classifyBackgroundView(
         v: View,
         bg: Drawable,
@@ -1942,6 +2098,7 @@ class ImeGlass : IXposedHookLoadPackage {
         state: RootState?,
         inPopupWindow: Boolean,
     ): Role {
+        if (isSogouToolkit(v)) return Role.NONE
         if (inPopupWindow) {
             if (v === root) return Role.CLEAR
             val dp = v.resources.displayMetrics.density
@@ -1953,6 +2110,7 @@ class ImeGlass : IXposedHookLoadPackage {
 
         val cls = v.javaClass.name
         val parentView = v.parent as? View
+        if (isSogou && cls.endsWith(".IMEInputCandidateViewContainer")) return Role.CLEAR
 
         // 1. Window root & framework IME containers.
         if (v === root) return Role.CLEAR
@@ -2667,7 +2825,6 @@ class ImeGlass : IXposedHookLoadPackage {
             "com.tencent.wetype",
             "com.sohu.inputmethod.sogou",
             "com.sohu.inputmethod.sogou.nubia",
-            "com.xinshuru.inputmethod",
             "com.bytedance.android.doubaoime",
             "com.iflytek.inputmethod",
         )
@@ -2677,8 +2834,10 @@ class ImeGlass : IXposedHookLoadPackage {
         private const val CORNER_LANDSCAPE_DP = 22f
         private const val CORNER_FLOATING_DP = 24f
         private const val DEFAULT_KEY_RADIUS_DP = 8f
+        private val SOGOU_CANDIDATE_VIEWS = setOf(
+            "FirstCandidateContainer", "IMEInputCandidateViewContainer", "ImeInputCandidateRootView",
+        )
         private const val MIN_KEY_RADIUS_DP = 7.5f
-        private const val FALLBACK_SHEET_DAY = 0xDCF0F2F6.toInt()
         private const val FALLBACK_SHEET_NIGHT = 0xDC1A1A20.toInt()
         private const val POPUP_DAY = 0xF4FAFBFD.toInt()
         private const val POPUP_NIGHT = 0xF224242A.toInt()

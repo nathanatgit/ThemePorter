@@ -41,6 +41,7 @@ import dev.nebula.glass.ui.L
 sealed interface Page {
     data object Home : Page
     data object Icons : Page
+    data object StatusBar : Page
     data class Glass(val scope: GlassSurface?) : Page
 }
 
@@ -129,6 +130,7 @@ fun StudioApp(glassViewModel: GlassViewModel, iconsViewModel: IconsViewModel) {
                         icons = icons,
                         glassViewModel = glassViewModel,
                         onOpenIcons = { open(Page.Icons) },
+                        onOpenStatusBar = { open(Page.StatusBar) },
                         onOpenPart = { part -> open(Page.Glass(part.scope)) },
                         onTogglePart = { part, on -> glassViewModel.setSurfacesEnabled(part.surfaces, on) },
                         onRestart = glassViewModel::restartScopedPackages,
@@ -141,6 +143,12 @@ fun StudioApp(glassViewModel: GlassViewModel, iconsViewModel: IconsViewModel) {
                         vm = iconsViewModel,
                         onBack = ::back,
                         onOpenPlateLook = { open(Page.Glass(GlassSurface.APP_ICONS)) },
+                    )
+                    Page.StatusBar -> StatusBarScreen(
+                        state = glass,
+                        previewIcons = icons.styledIcons,
+                        vm = glassViewModel,
+                        onBack = ::back,
                     )
                     is Page.Glass -> GlassStudioScreen(viewModel = glassViewModel, iconPreview = icons.preview, previewIcons = icons.styledIcons, onBack = ::back)
                 }

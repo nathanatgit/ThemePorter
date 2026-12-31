@@ -157,6 +157,23 @@ object GlyphMath {
         return flat
     }
 
+    /** Notification masks often use thin white strokes on a solid coloured tile. Preserve
+     * those strokes even when Dark would reject them as too small or too busy. */
+    fun notificationMask(full: IntArray, size: Int): IntArray? {
+        val simple = split(full, size, size)
+        if (simple.kind == Kind.KEYED) return simple.pixels
+        if (simple.kind == Kind.GLYPH_ONLY) return full.takeIf { it.any { p -> p ushr 24 > 0 } }
+        val segmented = IconSegmenter.segment(full, size, size)
+        return segmented?.foreground?.takeIf { it.any { p -> p ushr 24 > 0 } }
+    }
+
+    /** Keep real adaptive art even when Dark would dim the full picture instead. */
+    fun notificationForeground(full: IntArray, fg: IntArray?, size: Int): IntArray? {
+        if (fg != null && !platedLayer(fg, size, size) && fg.any { it ushr 24 > 0 }) return fg
+        val art = analyse(full, null, size, size, separate = true)
+        return art.pixels.takeIf { art.kind != Kind.FULL && it.any { p -> p ushr 24 > 0 } }
+    }
+
     /**
      * True when a foreground layer is really a whole icon: its solid part is a large, filled rectangle (at least half
      * the bitmap each way, 90 % of its box solid). A real glyph rarely fills its box like that (a disc fills 79 %).

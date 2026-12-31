@@ -144,7 +144,7 @@ fun GlassEditorHost(viewModel: GlassViewModel, content: @Composable (GlassEditor
  * source's icons in the current style, and the glass in the look being edited.
  */
 @Composable
-fun PartPreview(viewModel: GlassViewModel, surface: GlassSurface?, icons: List<PreviewIcon>, modifier: Modifier = Modifier) {
+fun PartPreview(viewModel: GlassViewModel, surface: GlassSurface?, icons: List<PreviewIcon>, modifier: Modifier = Modifier, gallery: Boolean = false) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val latestIcons = rememberUpdatedState(icons)
     var rendered by remember { mutableStateOf<Any?>(Unit) }
@@ -159,6 +159,7 @@ fun PartPreview(viewModel: GlassViewModel, surface: GlassSurface?, icons: List<P
                 nightMode = { viewModel.state.value.editingDark },
                 pick = { s -> viewModel.setScope(s) },
                 icons = { latestIcons.value },
+                gallery = gallery,
             ).apply {
                 show(surface)
                 rendered = surface

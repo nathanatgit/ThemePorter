@@ -22,7 +22,7 @@ class NebulaModule : XposedModule() {
         listOf(
             LauncherDock(), LauncherFolders(), LauncherIcons(), LauncherPopup(), LauncherWidgets(),
             KeyguardGlass(), SystemUiPanels(), KeyguardText(), LockArrange(), LauncherClock(),
-            BoardGlass(), BoardBackdrop(), SystemAppIcons(), ZSoundPanels(), AppGlass(), GboardGlass(), ImeGlass(),
+            BoardGlass(), BoardBackdrop(), SystemAppIcons(), StatusBarIcons(), ZSoundPanels(), AppGlass(), GboardGlass(), ImeGlass(),
         )
     }
 

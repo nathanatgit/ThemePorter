@@ -239,6 +239,7 @@ class PreviewStage(
     private val nightMode: () -> Boolean = { false },
     private val pick: (Surface) -> Unit = {},
     private val icons: () -> List<PreviewIcon> = { emptyList() },
+    private val gallery: Boolean = false,
 ) : LinearLayout(context) {
     private val parts = ArrayList<View>()
 
@@ -248,11 +249,11 @@ class PreviewStage(
         removeAllViews()
         parts.clear()
         fun panel(s: Surface): View = when (s) {
-            Surface.LOCK_WIDGET -> LockPreview(context, style, wallpaper, nightMode, icons)
-            Surface.FOLDER -> HomePreview(context, { style(Surface.FOLDER) }, wallpaper, nightMode, icons)
-            Surface.HOME_WIDGET -> WidgetPreview(context, { style(Surface.HOME_WIDGET) }, wallpaper, nightMode, icons)
-            Surface.DOCK -> DockPreview(context, { style(Surface.DOCK) }, shapes, wallpaper, nightMode, icons)
-            else -> PanelPreview(context, s, { style(s) }, shapes, wallpaper, nightMode, icons)
+            Surface.LOCK_WIDGET -> LockPreview(context, style, wallpaper, nightMode, icons, gallery)
+            Surface.FOLDER -> HomePreview(context, { style(Surface.FOLDER) }, wallpaper, nightMode, icons, gallery)
+            Surface.HOME_WIDGET -> WidgetPreview(context, { style(Surface.HOME_WIDGET) }, wallpaper, nightMode, shapes)
+            Surface.DOCK -> DockPreview(context, { style(Surface.DOCK) }, shapes, wallpaper, nightMode, icons, gallery)
+            else -> PanelPreview(context, s, { style(s) }, shapes, wallpaper, nightMode, icons, gallery)
         }.also { parts.add(it) }
         if (scope != null) {
             addView(panel(scope), LayoutParams(-1, -1))
@@ -290,7 +291,8 @@ internal class LockPreview(
     wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
     private val icons: () -> List<PreviewIcon>,
-) : PhoneScene(context, wallpaper, focus = 1150f) {
+    gallery: Boolean,
+) : PhoneScene(context, wallpaper, focus = if (gallery) 890f else 1150f) {
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
 
     override fun drawScene(c: Canvas) {
@@ -314,6 +316,7 @@ internal class LockPreview(
             val st = style(Surface.LOCK_CLOCK)
             type.textSize = height * 0.86f
             val text = Now.time(context)
+            type.textSize *= minOf(1f, width * 0.9f / type.measureText(text))
             val x = (width - type.measureText(text)) / 2
             val baseline = height * 0.86f
             var drawn = false
@@ -337,7 +340,8 @@ internal class LockPreview(
         val skin = GlassSkin()
         val box = RectF()
         val text = Paint(Paint.ANTI_ALIAS_FLAG)
-        put(48f, 1880f, Phone.W - 48f, 2140f) { c ->
+        val cardTop = if (gallery) 1210f else 1880f
+        put(48f, cardTop, Phone.W - 48f, cardTop + 260f) { c ->
             if (!c.isHardwareAccelerated) return@put
             val st = style(Surface.LOCK_CARD)
             val night = nightMode()
@@ -445,7 +449,8 @@ internal class HomePreview(
     wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
     private val icons: () -> List<PreviewIcon>,
-) : PhoneScene(context, wallpaper, focus = 1000f) {
+    gallery: Boolean,
+) : PhoneScene(context, wallpaper, focus = if (gallery) 950f else 1000f) {
     override fun drawScene(c: Canvas) {
         val list = icons()
         for (col in 0 until 4) drawApp(c, map, list.at(col), col, 0, paint)
@@ -493,69 +498,55 @@ internal class HomePreview(
     }
 }
 
-/** Home screen widget ([Surface.HOME_WIDGET]): a clock card with two glass rows of app shortcuts. */
+/** A single clock widget, with each line fitted to the live container. */
 @SuppressLint("ViewConstructor")
 internal class WidgetPreview(
     context: Context,
     private val style: () -> GlassStyle,
     wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
-    private val icons: () -> List<PreviewIcon>,
-) : PhoneScene(context, wallpaper, focus = 900f) {
-    override fun drawScene(c: Canvas) {
-        val list = icons()
-        for (col in 0 until 4) drawApp(c, map, list.at(col), col, 0, paint)
-        for (col in 0 until 4) drawApp(c, map, list.at(4 + col), col, 3, paint)
-    }
-
+    private val shapes: () -> Shapes,
+) : PhoneScene(context, wallpaper, focus = Phone.H / 2f) {
     init {
         val lens = Looks.base(Surface.HOME_WIDGET, context)
-        val skin = GlassSkin()
-        val ink = Paint(Paint.ANTI_ALIAS_FLAG)
-        val sub = RectF()
-        put(48f, Phone.rowTop(1) - 20f, Phone.W - 48f, Phone.rowTop(3) - 90f) { c ->
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        val box = RectF()
+        put(0f, Phone.H / 2f - 600f, Phone.W, Phone.H / 2f + 600f) { c ->
             val st = style()
             val night = nightMode()
+            val sh = shapes()
             val w = width.toFloat()
-            val h = height.toFloat()
+            val h = minOf(height, this@WidgetPreview.height).toFloat()
             if (w <= 0f || h <= 0f) return@put
+            val side = w * 0.06f + sh.widgetWidth.coerceAtLeast(0) * map.dp / 2f
+            val half = minOf(w * 0.39f, h * 0.40f)
+            fun edge(dp: Int) = if (dp == Shapes.EDGE_DEFAULT) 0f else
+                (dp * map.dp).coerceIn(-h * 0.09f, half * 0.4f)
+            box.set(side, height / 2f - half + edge(sh.widgetTop),
+                w - side, height / 2f + half - edge(sh.widgetBottom))
             val r = 28f * map.dp
             if (st.enabled) {
                 Looks.style(lens, Surface.HOME_WIDGET, map.dp, r, night = night, st = st)
                 lens.blurRadiusOverride = st.blurPx(Looks.FOLDER_PREBLUR_PX * map.k)
-                lens.draw(c, this, wallpaperOnly, null)
+                lens.draw(c, this, wallpaperOnly, box)
             } else {
                 ink.color = if (night) 0xD91C1C1E.toInt() else 0xD9F4F5F7.toInt()
-                c.drawRoundRect(0f, 0f, w, h, r, r, ink)
+                c.drawRoundRect(box, r, r, ink)
             }
-            val fg = if (Looks.dark(night)) Color.WHITE else 0xFF1A1B20.toInt()
-            ink.color = fg
-            ink.isFakeBoldText = true
-            ink.textSize = h * 0.30f
-            c.drawText(Now.time(context), w * 0.07f, h * 0.44f, ink)
-            ink.isFakeBoldText = false
-            ink.textSize = h * 0.10f
-            c.drawText(Now.date(), w * 0.07f, h * 0.62f, ink)
-            // Inner glass rows: shortcuts to two apps.
-            val innerBase = if (Looks.dark(night)) 0x38FFFFFF else 0x73FFFFFF
-            val innerTint = Looks.body(Surface.HOME_WIDGET, st, night, innerBase, 0x6B)
-            val list = icons()
-            for (i in 0..1) {
-                val top = h * (0.14f + i * 0.40f)
-                sub.set(w * 0.50f, top, w * 0.94f, top + h * 0.32f)
-                val sr = sub.height() * 0.34f
-                if (st.enabled) skin.draw(c, sub, GlassSkin.uniform(sr), innerTint, 0.6f * st.glow, map.dp, st)
-                else { ink.color = if (night) 0xFF2C2C30.toInt() else Color.WHITE; c.drawRoundRect(sub, sr, sr, ink) }
-                val app = list.at(8 + i)
-                val side = sub.height() * 0.62f
-                val il = sub.left + sub.height() * 0.2f
-                drawIcon(c, app, RectF(il, sub.centerY() - side / 2, il + side, sub.centerY() + side / 2), paint)
-                ink.color = fg
-                ink.isFakeBoldText = true
-                ink.textSize = sub.height() * 0.32f
-                c.drawText((app?.label ?: "").take(8), il + side + sub.height() * 0.2f, sub.centerY() - (ink.ascent() + ink.descent()) / 2f, ink)
-                ink.isFakeBoldText = false
+            ink.color = when (if (st.enabled) sh.widgetInk else Shapes.INK_AUTO) {
+                Shapes.INK_WHITE, Shapes.INK_LABELS -> Color.WHITE
+                Shapes.INK_BLACK -> Color.BLACK
+                else -> if (Looks.dark(night)) Color.WHITE else 0xFF1A1B20.toInt()
             }
+            fun line(value: String, center: Float, size: Float, bold: Boolean) {
+                ink.isFakeBoldText = bold
+                ink.textSize = box.height() * size
+                ink.textSize *= minOf(1f, box.width() * 0.84f / ink.measureText(value))
+                val baseline = box.top + box.height() * center - (ink.ascent() + ink.descent()) / 2f
+                c.drawText(value, box.centerX(), baseline, ink)
+            }
+            line(Now.time(context), 0.40f, 0.39f, true)
+            line(Now.date(), 0.73f, 0.13f, false)
         }
     }
 }
@@ -569,10 +560,11 @@ internal class DockPreview(
     wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
     private val icons: () -> List<PreviewIcon>,
+    private val gallery: Boolean,
 ) : PhoneScene(context, wallpaper, focus = 2050f) {
     override fun drawScene(c: Canvas) {
         val list = icons()
-        for (row in 2..4) for (col in 0 until 4) drawApp(c, map, list.at(row * 4 + col), col, row, paint)
+        for (row in (if (gallery) 3 else 2)..4) for (col in 0 until 4) drawApp(c, map, list.at(row * 4 + col), col, row, paint)
     }
 
     init {
@@ -620,6 +612,7 @@ internal class PanelPreview(
     private val wallpaper: () -> Bitmap?,
     private val nightMode: () -> Boolean,
     private val icons: () -> List<PreviewIcon>,
+    private val gallery: Boolean,
 ) : View(context) {
     private val skin = GlassSkin()
     private val window = RenderNode("preview window blur")
@@ -634,7 +627,15 @@ internal class PanelPreview(
 
     override fun onDraw(c: Canvas) {
         if (width == 0 || height == 0 || !c.isHardwareAccelerated) return
-        map.fit(width, height, when (surface) { Surface.WIDGET_BOARD -> 1000f; Surface.VOLUME -> 1300f; else -> 900f })
+        // A 3:4 tile shows about 1621 vertical phone pixels.
+        val focus = when (surface) {
+            Surface.WIDGET_BOARD -> if (gallery) 830f else 1000f
+            Surface.VOLUME -> 1350f
+            Surface.KEYBOARD -> Phone.H
+            Surface.CONTROL_CENTER -> if (gallery) 810f else 900f
+            else -> 900f
+        }
+        map.fit(width, height, focus)
         val st = style()
         val night = nightMode()
         val board = surface == Surface.WIDGET_BOARD
@@ -687,6 +688,7 @@ internal class PanelPreview(
         when (surface) {
             Surface.CONTROL_CENTER -> controlCentre(c, st)
             Surface.NOTIFICATION -> shade(c, st)
+            Surface.SYSTEM_APPS -> if (gallery) settings(c, st) else board(c, st)
             else -> board(c, st)
         }
         c.restore()
@@ -702,8 +704,8 @@ internal class PanelPreview(
         val c = node.beginRecording()
         try {
             drawWallpaper(c, map, wallpaper(), fill)
-            // The volume flyout is shown over the wallpaper alone (user: no launcher icons in that preview).
-            if (surface != Surface.VOLUME) {
+            // Keep the small gallery cards and the volume flyout free of background app icons.
+            if (surface != Surface.VOLUME && !gallery) {
                 val list = icons()
                 for (row in 0..4) for (col in 0 until 4) drawApp(c, map, list.at(row * 4 + col), col, row, fill, label = false)
             }
@@ -746,7 +748,7 @@ internal class PanelPreview(
             val x = if (i == 0) 97f else 664f
             glass(c, st, RectF(x, 860f, x + 455, 1030f), 85f, t.third)
             glyph(c, st, t.first, x + 82, 945f, 72f, t.third)
-            text(c, st, t.second, x + 150, 965f, 54f, on = t.third)
+            text(c, st, t.second, x + 150, 965f, 54f, on = t.third, maxWidth = 270f)
         }
         // Round buttons with labels.
         val round = listOf(Glyphs.AIRPLANE to false, Glyphs.MOON to false, Glyphs.FLASHLIGHT to false, Glyphs.LOCATION to true,
@@ -875,12 +877,35 @@ internal class PanelPreview(
             glass(c, st, RectF(52f, top, 1164f, top + 190), 40f)
             val app = list.at(i)
             drawIcon(c, app, RectF(92 * k, (top + 35) * k, 212 * k, (top + 155) * k), fill)
-            text(c, st, app?.label ?: "", 250f, top + 82, 50f)
+            text(c, st, app?.label ?: "", 250f, top + 82, 50f, maxWidth = 860f)
             text(c, st, Now.time(context), 250f, top + 145, 42f, bold = false, alpha = 0xB0)
         }
     }
 
+    private fun settings(c: Canvas, st: GlassStyle) {
+        text(c, st, L("Settings"), 110f, 464f, 128f, maxWidth = 980f)
+        val rows = listOf(Glyphs.WIFI to "WLAN", Glyphs.BLUETOOTH to L("Bluetooth"), Glyphs.BELL to L("Notification bar"))
+        for ((i, row) in rows.withIndex()) {
+            val y = 700f + i * 300f
+            glass(c, st, RectF(88f, y - 124f, 1128f, y + 124f), 78f)
+            glyph(c, st, row.first, 228f, y, 104f)
+            text(c, st, row.second, 346f, y + 30f, 84f, maxWidth = 710f)
+        }
+    }
+
     private fun board(c: Canvas, st: GlassStyle) {
+        if (gallery && surface == Surface.WIDGET_BOARD) {
+            fun tile(y: Float, value: String, caption: String) {
+                glass(c, st, RectF(116f, y - 292f, 1100f, y + 292f), 72f)
+                text(c, st, value, 608f, y + 28f, 204f, centre = true)
+                text(c, st, caption, 608f, y + 176f, 86f, centre = true, bold = false, maxWidth = 860f)
+            }
+            tile(494f, "${Now.battery(context)}%", L("Battery"))
+            val now = java.util.Date()
+            tile(1166f, android.text.format.DateFormat.format("d", now).toString(),
+                Now.date())
+            return
+        }
         val list = icons()
         glass(c, st, RectF(52f, 300f, 1164f, 620f), 52f)
         for (i in 0 until 4) {
@@ -943,12 +968,13 @@ internal class PanelPreview(
     }
 
     private fun text(c: Canvas, st: GlassStyle, s: String, x: Float, y: Float, size: Float, on: Boolean = false,
-                     bold: Boolean = true, forceWhite: Boolean = false, centre: Boolean = false, alpha: Int = 0xFF) {
+                     bold: Boolean = true, forceWhite: Boolean = false, centre: Boolean = false, alpha: Int = 0xFF, maxWidth: Float? = null) {
         label.color = if (forceWhite) Color.WHITE else ink(st, on)
         label.alpha = alpha
         label.textSize = size * k
         label.isFakeBoldText = bold
         label.textAlign = if (centre) Paint.Align.CENTER else Paint.Align.LEFT
+        if (maxWidth != null && s.isNotEmpty()) label.textSize *= minOf(1f, maxWidth * k / label.measureText(s))
         c.drawText(s, x * k, y * k, label)
     }
 

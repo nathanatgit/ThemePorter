@@ -562,6 +562,10 @@ class AppGlass : IXposedHookLoadPackage {
             names.any { it == "Toolbar" } && !hasAncestorName(v, "AppBarLayout") &&
                 v.context.packageName != CALC_PKG -> Role.HEADER
             names.any { it in BAR_CLASSES } || (id != null && id in BAR_IDS) -> Role.BAR
+            // Settings opens SearchActivity through a sibling mask. Dock the whole
+            // row so the mask and voice mic stay above the decorative SearchView.
+            id == "search_bar_view" && v.context.packageName == "com.android.settings" &&
+                v is ViewGroup && (0 until v.childCount).any { idOf(v.getChildAt(it)) == "search_view_mask" } -> Role.FIELD
             names.any { it in FIELD_CLASSES } || (id != null && id in FIELD_IDS) -> Role.FIELD
             names.any { it in BUTTON_CLASSES } || (id != null && id in BUTTON_IDS) -> Role.BUTTON
             v is ImageButton && inToolbar(v) -> Role.BUTTON
